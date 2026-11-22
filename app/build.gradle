@@ -32,6 +32,24 @@ android {
         }
     }
 
+    /**
+     * Release signing is opt-in and never in git. A `signing.properties` at the repo root supplies
+     * storeFile/storePassword/keyAlias/keyPassword; without that file the release variant is
+     * unsigned, exactly as upstream. The keystore itself lives outside the checkout.
+     */
+    signingConfigs {
+        if (rootProject.file("signing.properties").exists()) {
+            release {
+                def props = new Properties()
+                rootProject.file("signing.properties").withInputStream { props.load(it) }
+                storeFile rootProject.file(props.storeFile)
+                storePassword props.storePassword
+                keyAlias props.keyAlias
+                keyPassword props.keyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
@@ -40,6 +58,9 @@ android {
             // DEV/TEST ONLY: Uncomment this to test the release build with a debug key.
             //                This is required to test against the production Firebase config.
             // signingConfig signingConfigs.debug
+            if (signingConfigs.findByName("release") != null) {
+                signingConfig signingConfigs.release
+            }
         }
         debug {
             minifyEnabled false

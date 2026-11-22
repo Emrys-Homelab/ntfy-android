@@ -57,3 +57,6 @@ proguard-project.txt
 # Android Studio/IDEA
 *.iml
 .idea
+
+# Release signing config (keystore path and passwords)
+signing.properties
