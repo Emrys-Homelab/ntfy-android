@@ -54,12 +54,12 @@
                     android:name="android.support.PARENT_ACTIVITY"
                     android:value=".ui.MainActivity"/>
 
-            <!-- Open ntfy:// links with the app -->
+            <!-- Open emrysntfy:// links with this app; the official app owns ntfy:// -->
             <intent-filter android:label="@string/app_name">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="ntfy" />
+                <data android:scheme="emrysntfy" />
             </intent-filter>
         </activity>
 
@@ -151,7 +151,7 @@
                 android:enabled="true"
                 android:exported="true">
             <intent-filter>
-                <action android:name="io.heckel.ntfy.SEND_MESSAGE"/>
+                <action android:name="dev.emrys.ntfy.SEND_MESSAGE"/>
             </intent-filter>
         </receiver>
 
