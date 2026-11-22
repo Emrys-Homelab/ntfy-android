@@ -624,6 +624,9 @@ interface NotificationDao {
     @Query("UPDATE notification SET notificationId = 0 WHERE subscriptionId = :subscriptionId")
     fun markAllAsRead(subscriptionId: Long)
 
+    @Query("SELECT * FROM notification WHERE subscriptionId = :subscriptionId AND notificationId != 0 AND deleted != 1")
+    fun listUnread(subscriptionId: Long): List<Notification>
+
     @Query("UPDATE notification SET notificationId = 0 WHERE subscriptionId = :subscriptionId AND sequenceId = :sequenceId")
     fun markAsReadBySequenceId(subscriptionId: Long, sequenceId: String)
 

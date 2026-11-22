@@ -185,6 +185,10 @@ class Repository(private val sharedPrefs: SharedPreferences, database: Database)
         notificationDao.markAllAsRead(subscriptionId)
     }
 
+    fun getUnreadNotifications(subscriptionId: Long): List<Notification> {
+        return notificationDao.listUnread(subscriptionId)
+    }
+
     fun markAsReadBySequenceId(subscriptionId: Long, sequenceId: String) {
         notificationDao.markAsReadBySequenceId(subscriptionId, sequenceId)
     }

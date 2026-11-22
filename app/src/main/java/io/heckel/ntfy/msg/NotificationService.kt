@@ -21,6 +21,8 @@ import io.heckel.ntfy.ui.MainActivity
 import io.heckel.ntfy.util.*
 import java.util.*
 import androidx.core.net.toUri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 
 class NotificationService(val context: Context) {
@@ -97,7 +99,7 @@ class NotificationService(val context: Context) {
             .setAutoCancel(true) // Cancel when notification is clicked
         setStyleAndText(builder, subscription, notification) // Preview picture or big text style
         setClickAction(builder, subscription, notification)
-        maybeSetDeleteIntent(builder, insistent)
+        maybeSetDeleteIntent(builder, subscription, notification)
         maybeSetSound(builder, insistent, update)
         maybeSetProgress(builder, notification)
         maybeAddOpenAction(builder, notification)
@@ -113,12 +115,18 @@ class NotificationService(val context: Context) {
         notificationManager.notify(notification.notificationId, builder.build())
     }
 
-    private fun maybeSetDeleteIntent(builder: NotificationCompat.Builder, insistent: Boolean) {
-        if (!insistent) {
-            return
+    /**
+     * Set the dismiss intent on every message notification, not only the insistent ones: a swipe
+     * is a read, and the server needs it to tell replace from re-alert. The extras carry the
+     * identity so the receiver can ack without a database lookup by popup ID.
+     */
+    private fun maybeSetDeleteIntent(builder: NotificationCompat.Builder, subscription: Subscription, notification: Notification) {
+        val intent = Intent(context, DeleteBroadcastReceiver::class.java).apply {
+            putExtra(BROADCAST_EXTRA_SUBSCRIPTION_ID, subscription.id)
+            putExtra(BROADCAST_EXTRA_SEQUENCE_ID, notification.sequenceId)
+            putExtra(BROADCAST_EXTRA_MESSAGE_ID, notification.id)
         }
-        val intent = Intent(context, DeleteBroadcastReceiver::class.java)
-        val pendingIntent = PendingIntent.getBroadcast(context, Random().nextInt(), intent, PendingIntent.FLAG_IMMUTABLE)
+        val pendingIntent = PendingIntent.getBroadcast(context, Random().nextInt(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         builder.setDeleteIntent(pendingIntent)
     }
 
@@ -185,14 +193,14 @@ class NotificationService(val context: Context) {
 
     private fun setClickAction(builder: NotificationCompat.Builder, subscription: Subscription, notification: Notification) {
         if (notification.click == "") {
-            builder.setContentIntent(detailActivityIntent(subscription))
+            builder.setContentIntent(detailActivityIntent(subscription, notification))
         } else {
             try {
                 val uri = notification.click.toUri()
                 val viewIntent = PendingIntent.getActivity(context, Random().nextInt(), Intent(Intent.ACTION_VIEW, uri), PendingIntent.FLAG_IMMUTABLE)
                 builder.setContentIntent(viewIntent)
             } catch (_: Exception) {
-                builder.setContentIntent(detailActivityIntent(subscription))
+                builder.setContentIntent(detailActivityIntent(subscription, notification))
             }
         }
     }
@@ -344,18 +352,31 @@ class NotificationService(val context: Context) {
     }
 
     /**
-     * Receives a broadcast when a notification is swiped away. This is currently
-     * only called for notifications with an insistent sound.
+     * Receives a broadcast when a notification is dismissed (swiped away, or cleared by auto-cancel).
+     * It stops an insistent ring if one is playing, and reports the read to the server.
      */
     class DeleteBroadcastReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            Log.d(TAG, "Media player: Stopping insistent ring")
+            Log.d(TAG, "Notification dismissed: stopping insistent ring, reporting read")
             val mediaPlayer = Repository.getInstance(context).mediaPlayer
             mediaPlayer.stop()
+
+            val subscriptionId = intent.getLongExtra(BROADCAST_EXTRA_SUBSCRIPTION_ID, 0L)
+            val sequenceId = intent.getStringExtra(BROADCAST_EXTRA_SEQUENCE_ID) ?: ""
+            val messageId = intent.getStringExtra(BROADCAST_EXTRA_MESSAGE_ID) ?: ""
+            val identity = sequenceId.ifEmpty { messageId }
+            if (subscriptionId == 0L || identity.isEmpty()) {
+                return
+            }
+            GlobalScope.launch(Dispatchers.IO) {
+                val repository = Repository.getInstance(context)
+                val subscription = repository.getSubscription(subscriptionId) ?: return@launch
+                AckService.ack(context, subscription, identity)
+            }
         }
     }
 
-    private fun detailActivityIntent(subscription: Subscription): PendingIntent? {
+    private fun detailActivityIntent(subscription: Subscription, notification: Notification): PendingIntent? {
         val intent = Intent(context, DetailActivity::class.java).apply {
             putExtra(MainActivity.EXTRA_SUBSCRIPTION_ID, subscription.id)
             putExtra(MainActivity.EXTRA_SUBSCRIPTION_BASE_URL, subscription.baseUrl)
@@ -363,6 +384,7 @@ class NotificationService(val context: Context) {
             putExtra(MainActivity.EXTRA_SUBSCRIPTION_DISPLAY_NAME, displayName(appBaseUrl, subscription))
             putExtra(MainActivity.EXTRA_SUBSCRIPTION_INSTANT, subscription.instant)
             putExtra(MainActivity.EXTRA_SUBSCRIPTION_MUTED_UNTIL, subscription.mutedUntil)
+            putExtra(DetailActivity.EXTRA_ACK_IDENTITY, notification.sequenceId.ifEmpty { notification.id })
         }
         return TaskStackBuilder.create(context).run {
             addNextIntentWithParentStack(intent) // Add the intent, which inflates the back stack
@@ -504,6 +526,10 @@ class NotificationService(val context: Context) {
                 app.ioScope.launch {
                     val repository = Repository.getInstance(app)
                     repository.markAsReadBySequenceId(subscriptionId, sequenceId)
+                    val subscription = repository.getSubscription(subscriptionId)
+                    if (subscription != null) {
+                        AckService.ack(app, subscription, sequenceId)
+                    }
                 }
             }
 
@@ -528,6 +554,9 @@ class NotificationService(val context: Context) {
         const val BROADCAST_EXTRA_TYPE = "type"
         const val BROADCAST_EXTRA_NOTIFICATION_ID = "notificationId"
         const val BROADCAST_EXTRA_ACTION_ID = "actionId"
+        const val BROADCAST_EXTRA_SUBSCRIPTION_ID = "subscriptionId"
+        const val BROADCAST_EXTRA_SEQUENCE_ID = "sequenceId"
+        const val BROADCAST_EXTRA_MESSAGE_ID = "messageId"
 
         const val BROADCAST_TYPE_DOWNLOAD_START = "io.heckel.ntfy.DOWNLOAD_ACTION_START"
         const val BROADCAST_TYPE_DOWNLOAD_CANCEL = "io.heckel.ntfy.DOWNLOAD_ACTION_CANCEL"

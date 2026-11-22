@@ -37,6 +37,7 @@ import io.heckel.ntfy.db.Notification
 import io.heckel.ntfy.db.Repository
 import io.heckel.ntfy.db.Subscription
 import io.heckel.ntfy.firebase.FirebaseMessenger
+import io.heckel.ntfy.msg.AckService
 import io.heckel.ntfy.msg.ApiService
 import io.heckel.ntfy.msg.NotificationService
 import io.heckel.ntfy.msg.Poller
@@ -190,12 +191,30 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
         val howToLink = findViewById<TextView>(R.id.detail_how_to_link)
         howToLink.isVisible = BuildConfig.PAYMENT_LINKS_AVAILABLE
 
-        // Handle direct deep links to topic "ntfy://..."
+        // Handle direct deep links to topic "emrysntfy://..."
         val url = intent?.data
         if (intent?.action == ACTION_VIEW && url != null) {
             maybeSubscribeAndLoadView(url)
         } else {
             loadView()
+        }
+
+        // A notification tap carries the identity it was opened for; report that read right away.
+        ackTappedNotification()
+    }
+
+    /**
+     * The notification's content intent carries the identity, so a tap that opens this screen
+     * acks exactly the message that was tapped. The rest of the list is acked in onPause().
+     */
+    private fun ackTappedNotification() {
+        val identity = intent.getStringExtra(EXTRA_ACK_IDENTITY) ?: return
+        if (subscriptionId == 0L) {
+            return
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val subscription = repository.getSubscription(subscriptionId) ?: return@launch
+            AckService.ack(this@DetailActivity, subscription, identity)
         }
     }
 
@@ -549,7 +568,11 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
         GlobalScope.launch(Dispatchers.IO) {
             // Note: This is here and not in onDestroy/onStop, because we want to clear notifications as early
             // as possible, so that we don't see the "new" bubble in the main list anymore.
+            val unread = repository.getUnreadNotifications(subscriptionId)
             repository.markAllAsRead(subscriptionId)
+            // Opening this list is reading it: tell the server before the row's state is gone.
+            val subscription = repository.getSubscription(subscriptionId) ?: return@launch
+            AckService.ackAll(this@DetailActivity, subscription, unread)
         }
         Log.d(TAG, "onPause hook: Marking subscription $subscriptionId as 'not open'")
         repository.detailViewSubscriptionId.set(0) // Mark as closed
@@ -1028,5 +1051,6 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
         const val EXTRA_SUBSCRIPTION_BASE_URL = "baseUrl"
         const val EXTRA_SUBSCRIPTION_TOPIC = "topic"
         const val EXTRA_SUBSCRIPTION_DISPLAY_NAME = "displayName"
+        const val EXTRA_ACK_IDENTITY = "ackIdentity"
     }
 }
