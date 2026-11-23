@@ -33,6 +33,7 @@ import io.heckel.ntfy.msg.DownloadManager
 import io.heckel.ntfy.msg.DownloadType
 import io.heckel.ntfy.msg.NotificationService
 import io.heckel.ntfy.msg.NotificationService.Companion.ACTION_COPY
+import io.heckel.ntfy.msg.NotificationService.Companion.ACTION_REPLY
 import io.heckel.ntfy.msg.NotificationService.Companion.ACTION_VIEW
 import io.heckel.ntfy.util.*
 import io.noties.markwon.Markwon
@@ -517,6 +518,7 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
             when (action.action) {
                 ACTION_VIEW -> runViewAction(context, action)
                 ACTION_COPY -> runCopyAction(context, action)
+                ACTION_REPLY -> runReplyAction(context, notification, action)
                 else -> runOtherUserAction(context, notification, action)
             }
             return true
@@ -541,6 +543,11 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
         private fun runCopyAction(context: Context, action: Action) {
             val value = action.value ?: return
             copyToClipboard(context, action.label, value)
+        }
+
+        private fun runReplyAction(context: Context, notification: Notification, action: Action) {
+            // The dialog belongs to this activity, so no NEW_TASK flag is needed.
+            context.startActivity(ReplyActivity.intent(context, notification, action))
         }
 
         private fun runOtherUserAction(context: Context, notification: Notification, action: Action) {

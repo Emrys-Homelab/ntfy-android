@@ -97,6 +97,15 @@
                 android:exported="false">
         </activity>
 
+        <!-- Dialog for the "reply" action button; launched from the notification, never shown in recents -->
+        <activity
+                android:name=".ui.ReplyActivity"
+                android:excludeFromRecents="true"
+                android:exported="false"
+                android:theme="@style/Theme.App.ReplyDialog"
+                android:windowSoftInputMode="stateVisible|adjustResize">
+        </activity>
+
         <!-- UnifiedPush link activity to facilitate distributor selection, see https://unifiedpush.org/developers/spec/android/#link-activity -->
         <activity android:name=".up.LinkActivity" android:exported="true">
             <intent-filter>

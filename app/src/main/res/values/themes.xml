@@ -126,4 +126,10 @@
         <item name="android:windowEnterAnimation">@anim/slide_in_bottom</item>
         <item name="android:windowExitAnimation">@anim/slide_out_bottom</item>
     </style>
+
+    <!-- Dialog window for the Reply action button; the activity draws its own layout -->
+    <style name="Theme.App.ReplyDialog" parent="Theme.Material3.DayNight.Dialog">
+        <item name="android:windowMinWidthMajor">75%</item>
+        <item name="android:windowMinWidthMinor">90%</item>
+    </style>
 </resources>

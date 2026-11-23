@@ -18,6 +18,7 @@ import io.heckel.ntfy.db.Notification
 import io.heckel.ntfy.ui.Colors
 import io.heckel.ntfy.ui.DetailActivity
 import io.heckel.ntfy.ui.MainActivity
+import io.heckel.ntfy.ui.ReplyActivity
 import io.heckel.ntfy.util.*
 import java.util.*
 import androidx.core.net.toUri
@@ -274,9 +275,29 @@ class NotificationService(val context: Context) {
                 } else {
                     addViewUserActionWithoutClear(builder, action)
                 }
+            } else if (actionType == ACTION_REPLY) {
+                addReplyUserAction(builder, notification, action)
             } else {
                 addHttpBroadcastOrCopyUserAction(builder, notification, action)
             }
+        }
+    }
+
+    /**
+     * Add the "reply" button. It opens ReplyActivity directly, not through a broadcast: Android 12+
+     * blocks notification trampolines, and the dialog must keep the typed text when a POST fails.
+     */
+    private fun addReplyUserAction(builder: NotificationCompat.Builder, notification: Notification, action: Action) {
+        if (action.url.isNullOrBlank()) {
+            Log.w(TAG, "Not adding reply action without a url")
+            return
+        }
+        try {
+            val intent = ReplyActivity.intent(context, notification, action)
+            val pendingIntent = PendingIntent.getActivity(context, Random().nextInt(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(NotificationCompat.Action.Builder(0, formatActionLabel(action), pendingIntent).build())
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to add reply user action", e)
         }
     }
 
@@ -331,7 +352,7 @@ class NotificationService(val context: Context) {
 
     /**
      * Receives the broadcast from
-     * - the "http", "broadcast", and "copy" action button (the "view" action is handled differently)
+     * - the "http", "broadcast", and "copy" action button ("view" and "reply" are handled differently)
      * - the "download"/"cancel" action button
      *
      * Then queues a Worker via WorkManager to execute the action in the background
@@ -550,6 +571,7 @@ class NotificationService(val context: Context) {
         const val ACTION_HTTP = "http"
         const val ACTION_BROADCAST = "broadcast"
         const val ACTION_COPY = "copy"
+        const val ACTION_REPLY = "reply"
 
         const val BROADCAST_EXTRA_TYPE = "type"
         const val BROADCAST_EXTRA_NOTIFICATION_ID = "notificationId"

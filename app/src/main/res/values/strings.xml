@@ -328,6 +328,17 @@
     <string name="notification_popup_file_download_failed">%1$s\nFile: %2$s, download failed</string>
     <string name="notification_popup_user_action_failed">"%1$s" failed: %2$s</string>
 
+    <!-- Reply action dialog -->
+    <string name="reply_dialog_title">Reply</string>
+    <string name="reply_dialog_hint">Reply to this message</string>
+    <string name="reply_dialog_send">Send</string>
+    <string name="reply_dialog_cancel">Cancel</string>
+    <string name="reply_dialog_sending">Sending…</string>
+    <string name="reply_dialog_sent">Reply sent</string>
+    <string name="reply_dialog_empty">Type a message first</string>
+    <string name="reply_dialog_failed">Not sent: %1$s</string>
+    <string name="reply_dialog_unavailable">This message cannot be replied to</string>
+
     <!-- Settings -->
     <string name="settings_title">Settings</string>
     <string name="settings_notifications_header">Notifications</string>
