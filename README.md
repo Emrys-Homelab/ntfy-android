@@ -2,7 +2,8 @@
 
 This is the emrys.dev homelab's fork of the [ntfy Android app](https://github.com/binwiederhier/ntfy-android),
 the client for the ntfy push server. It installs beside the official app and talks to the homelab's
-message registry: it reports reads, and it can reply to an alert from the notification.
+message registry: it reports reads, can reply to an alert from the notification, and keeps a
+notification and its list entry in step when one of them is dismissed.
 
 **Upstream project: https://github.com/binwiederhier/ntfy-android**
 
@@ -25,13 +26,18 @@ README is preserved at
 - **0005 — renders the reply UI.** The reply button in the notification and detail list, and the
   dialog that composes the reply.
 - **0006 — versionCode 64.** So `homelab.2` installs as an upgrade of `homelab.1`.
+- **0007 — dismiss and the list stay in step.** The bridge tags every alert message
+  `alert-<fingerprint>`; the firing and the resolved message of one alert share it. Swiping a
+  notification away marks the matching list entry read and deleted; opening or removing an entry
+  cancels its notification. Local only - the read report above is unchanged and no alert is
+  silenced. `versionCode` 65, so `homelab.3` installs over `homelab.2`.
 
 ## Branches
 
 | Branch | What it is |
 | --- | --- |
 | `main` | upstream tag `v1.25.2` plus one documentation commit: this README, `README.upstream.md`, `FORK.md` and `patches/`. No code changes. |
-| `homelab` | the fork: upstream `v1.25.2` plus the six patches, and the same README. This is the branch to build. |
+| `homelab` | the fork: upstream `v1.25.2` plus the seven patches, and the same README. This is the branch to build. |
 
 Base: upstream tag `v1.25.2`, commit `51730a0f06cebfad59f1b7bc0cb6d5c47082b032`.
 
@@ -42,10 +48,10 @@ apply. It is built from `homelab` with Gradle 9.2.1, AGP 9.0.0, Kotlin 2.2 and J
 Android SDK 36, and signed with the homelab release key (kept in
 `~/backup/keys/ntfy-android-signing.sops.yaml`; Android refuses an update signed by another key).
 
-The published build is `ntfy-android-1.25.2-homelab.2.apk`, versionCode 64:
+The published build is `ntfy-android-1.25.2-homelab.3.apk`, versionCode 65:
 
-- download: <https://notify.emrys.dev/dl/ntfy-android-1.25.2-homelab.2.apk>
-- sha256: `eb84e26727479e86aad500a934c8be67df509d9d915a63126fcab8059c4341ff`
+- download: <https://notify.emrys.dev/dl/ntfy-android-1.25.2-homelab.3.apk>
+- sha256: `a5d0f1b456623de774bb09e506222be0da8f1b52c21eea188eaef650d19d7511`
 
 `~/backup/gitops/apps/notify/dl-index.yaml` pins that file and its hash, and the APK is served
 from the `notify-dl` volume. A new build means a new APK, a new hash, and a commit there.

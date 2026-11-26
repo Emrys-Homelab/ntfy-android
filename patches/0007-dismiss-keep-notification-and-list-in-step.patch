@@ -1,0 +1,345 @@
+From a57a6ceb166a3c75be8300962f8fcb1d6dfab06b Mon Sep 17 00:00:00 2001
+From: Emrys Homelab <homelab@emrys.dev>
+Date: Thu, 26 Nov 2026 13:03:26 -0600
+Subject: [PATCH] dismiss: keep the notification and the list in step
+
+---
+ app/build.gradle                              |  2 +-
+ .../main/java/io/heckel/ntfy/db/Database.kt   |  6 ++
+ .../main/java/io/heckel/ntfy/db/Repository.kt |  9 ++
+ .../main/java/io/heckel/ntfy/msg/AlertSync.kt | 96 +++++++++++++++++++
+ .../io/heckel/ntfy/msg/NotificationService.kt | 15 ++-
+ .../java/io/heckel/ntfy/ui/DetailActivity.kt  | 48 +++++++---
+ .../java/io/heckel/ntfy/ui/DetailAdapter.kt   |  2 +
+ 7 files changed, 162 insertions(+), 16 deletions(-)
+ create mode 100644 app/src/main/java/io/heckel/ntfy/msg/AlertSync.kt
+
+diff --git a/app/build.gradle b/app/build.gradle
+index d9ae757e..25eea1a7 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -17,7 +17,7 @@ android {
+         minSdkVersion 26
+         targetSdkVersion 36
+ 
+-        versionCode 64
++        versionCode 65
+         versionName "1.25.2"
+ 
+         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+diff --git a/app/src/main/java/io/heckel/ntfy/db/Database.kt b/app/src/main/java/io/heckel/ntfy/db/Database.kt
+index 505e40f7..8654d2a8 100644
+--- a/app/src/main/java/io/heckel/ntfy/db/Database.kt
++++ b/app/src/main/java/io/heckel/ntfy/db/Database.kt
+@@ -606,6 +606,9 @@ interface NotificationDao {
+     @Query("SELECT * FROM notification WHERE deleted = 1 AND attachment_contentUri <> ''")
+     fun listDeletedWithAttachments(): List<Notification>
+ 
++    @Query("SELECT * FROM notification WHERE subscriptionId = :subscriptionId AND deleted != 1")
++    fun listActive(subscriptionId: Long): List<Notification>
++
+     @Query("SELECT DISTINCT icon_contentUri FROM notification WHERE deleted != 1 AND icon_contentUri <> ''")
+     fun listActiveIconUris(): List<String>
+ 
+@@ -633,6 +636,9 @@ interface NotificationDao {
+     @Query("UPDATE notification SET deleted = 1 WHERE id = :notificationId")
+     fun markAsDeleted(notificationId: String)
+ 
++    @Query("UPDATE notification SET notificationId = 0 WHERE id = :notificationId")
++    fun markAsRead(notificationId: String)
++
+     @Query("UPDATE notification SET deleted = 1 WHERE subscriptionId = :subscriptionId AND sequenceId = :sequenceId")
+     fun markAsDeletedBySequenceId(subscriptionId: Long, sequenceId: String)
+ 
+diff --git a/app/src/main/java/io/heckel/ntfy/db/Repository.kt b/app/src/main/java/io/heckel/ntfy/db/Repository.kt
+index 5bbdc15b..adc0291f 100644
+--- a/app/src/main/java/io/heckel/ntfy/db/Repository.kt
++++ b/app/src/main/java/io/heckel/ntfy/db/Repository.kt
+@@ -160,6 +160,15 @@ class Repository(private val sharedPrefs: SharedPreferences, database: Database)
+         notificationDao.markAsDeleted(notificationId)
+     }
+ 
++    fun markAsRead(notificationId: String) {
++        notificationDao.markAsRead(notificationId)
++    }
++
++    /** Rows the list still shows: not deleted, newest first is the list's own ordering. */
++    fun getActiveNotifications(subscriptionId: Long): List<Notification> {
++        return notificationDao.listActive(subscriptionId)
++    }
++
+     fun markAsDeletedBySequenceId(subscriptionId: Long, sequenceId: String) {
+         notificationDao.markAsDeletedBySequenceId(subscriptionId, sequenceId)
+     }
+diff --git a/app/src/main/java/io/heckel/ntfy/msg/AlertSync.kt b/app/src/main/java/io/heckel/ntfy/msg/AlertSync.kt
+new file mode 100644
+index 00000000..07458486
+--- /dev/null
++++ b/app/src/main/java/io/heckel/ntfy/msg/AlertSync.kt
+@@ -0,0 +1,96 @@
++package io.heckel.ntfy.msg
++
++import android.content.Context
++import io.heckel.ntfy.db.Notification
++import io.heckel.ntfy.db.Repository
++import io.heckel.ntfy.util.splitTags
++
++/**
++ * Keeps a message's notification and its row in the app's list in step, in both directions:
++ * swiping a notification away clears the matching list entry, and clearing or opening an entry
++ * takes its notification out of the shade.
++ *
++ * The identity is the `alert-<fingerprint>` tag the notify-bridge puts on every alert message; the
++ * firing and the resolved message of one alert share it even though their sequence IDs differ. A
++ * message without the tag falls back to its sequence ID, which identifies one message and can
++ * never catch an unrelated alert. The tag is authoritative - the title and the body are never
++ * parsed for it. The convention is documented on the bridge side, in `MyrddinE/backup`,
++ * `gitops/infrastructure/monitoring/notify-bridge-script.yaml`.
++ *
++ * Nothing here talks to the network. A dismissal is local state; reporting the read to the server
++ * stays the job of [AckService], on its own hook.
++ */
++object AlertSync {
++    private const val IDENTITY_TAG_PREFIX = "alert-"
++
++    /** The bridge's identity tag on a message, or null when the message carries none. */
++    fun identityTag(tags: String?): String? {
++        return splitTags(tags).firstOrNull { isIdentityTag(it) }
++    }
++
++    fun isIdentityTag(tag: String): Boolean {
++        return tag.startsWith(IDENTITY_TAG_PREFIX) && tag.length > IDENTITY_TAG_PREFIX.length
++    }
++
++    /** The identity shared by every message about one alert. */
++    fun identity(notification: Notification): String {
++        return identityTag(notification.tags) ?: notification.sequenceId.ifEmpty { notification.id }
++    }
++
++    /**
++     * The notification was dismissed: the alert is dealt with, so clear its row(s) from the list
++     * and take the other state's popup down too (a critical's firing and resolved messages are two
++     * notifications under one identity).
++     */
++    fun dismissed(context: Context, subscriptionId: Long, alertTag: String, sequenceId: String, messageId: String) {
++        val alertIdentity = if (alertTag.isNotEmpty()) alertTag else sequenceId.ifEmpty { messageId }
++        if (alertIdentity.isEmpty()) {
++            return
++        }
++        val repository = Repository.getInstance(context)
++        val notifier = NotificationService(context)
++        for (row in rows(context, subscriptionId, alertIdentity)) {
++            // Read as well as deleted: undoing the delete must not resurrect an unread dot.
++            repository.markAsRead(row.id)
++            repository.markAsDeleted(row.id)
++            cancelIfShown(notifier, row)
++        }
++    }
++
++    /** The entry was opened in the app: it is read, and its notification leaves the shade. */
++    fun opened(context: Context, notification: Notification) {
++        val repository = Repository.getInstance(context)
++        val notifier = NotificationService(context)
++        for (row in rows(context, notification.subscriptionId, identity(notification))) {
++            repository.markAsRead(row.id)
++            cancelIfShown(notifier, row)
++        }
++    }
++
++    /** The entry was removed in the app: its notification, and its alert's other state, go too. */
++    fun removed(context: Context, notification: Notification) {
++        val notifier = NotificationService(context)
++        for (row in rows(context, notification.subscriptionId, identity(notification))) {
++            cancelIfShown(notifier, row)
++        }
++    }
++
++    /** Every entry of one subscription was cleared: take all of its notifications down. */
++    fun cleared(context: Context, subscriptionId: Long) {
++        val notifier = NotificationService(context)
++        for (row in Repository.getInstance(context).getActiveNotifications(subscriptionId)) {
++            cancelIfShown(notifier, row)
++        }
++    }
++
++    private fun cancelIfShown(notifier: NotificationService, notification: Notification) {
++        if (notification.notificationId != 0) {
++            notifier.cancel(notification.notificationId)
++        }
++    }
++
++    private fun rows(context: Context, subscriptionId: Long, alertIdentity: String): List<Notification> {
++        return Repository.getInstance(context).getActiveNotifications(subscriptionId)
++            .filter { identity(it) == alertIdentity }
++    }
++}
+diff --git a/app/src/main/java/io/heckel/ntfy/msg/NotificationService.kt b/app/src/main/java/io/heckel/ntfy/msg/NotificationService.kt
+index 27158919..d3beae54 100644
+--- a/app/src/main/java/io/heckel/ntfy/msg/NotificationService.kt
++++ b/app/src/main/java/io/heckel/ntfy/msg/NotificationService.kt
+@@ -119,13 +119,19 @@ class NotificationService(val context: Context) {
+     /**
+      * Set the dismiss intent on every message notification, not only the insistent ones: a swipe
+      * is a read, and the server needs it to tell replace from re-alert. The extras carry the
+-     * identity so the receiver can ack without a database lookup by popup ID.
++     * identity so the receiver can ack without a database lookup by popup ID, plus the alert tag
++     * (when the publisher set one) so the list entry the notification belongs to can be cleared.
++     *
++     * The delete intent fires only when the operator dismisses the notification. Programmatic
++     * cancel - the app clearing popups, mark-as-read, an update replacing the same ID - does not
++     * send it, so this cannot loop back into the list.
+      */
+     private fun maybeSetDeleteIntent(builder: NotificationCompat.Builder, subscription: Subscription, notification: Notification) {
+         val intent = Intent(context, DeleteBroadcastReceiver::class.java).apply {
+             putExtra(BROADCAST_EXTRA_SUBSCRIPTION_ID, subscription.id)
+             putExtra(BROADCAST_EXTRA_SEQUENCE_ID, notification.sequenceId)
+             putExtra(BROADCAST_EXTRA_MESSAGE_ID, notification.id)
++            putExtra(BROADCAST_EXTRA_ALERT_TAG, AlertSync.identityTag(notification.tags) ?: "")
+         }
+         val pendingIntent = PendingIntent.getBroadcast(context, Random().nextInt(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+         builder.setDeleteIntent(pendingIntent)
+@@ -378,18 +384,22 @@ class NotificationService(val context: Context) {
+      */
+     class DeleteBroadcastReceiver : BroadcastReceiver() {
+         override fun onReceive(context: Context, intent: Intent) {
+-            Log.d(TAG, "Notification dismissed: stopping insistent ring, reporting read")
++            Log.d(TAG, "Notification dismissed: stopping insistent ring, clearing the list entry")
+             val mediaPlayer = Repository.getInstance(context).mediaPlayer
+             mediaPlayer.stop()
+ 
+             val subscriptionId = intent.getLongExtra(BROADCAST_EXTRA_SUBSCRIPTION_ID, 0L)
+             val sequenceId = intent.getStringExtra(BROADCAST_EXTRA_SEQUENCE_ID) ?: ""
+             val messageId = intent.getStringExtra(BROADCAST_EXTRA_MESSAGE_ID) ?: ""
++            val alertTag = intent.getStringExtra(BROADCAST_EXTRA_ALERT_TAG) ?: ""
+             val identity = sequenceId.ifEmpty { messageId }
+             if (subscriptionId == 0L || identity.isEmpty()) {
+                 return
+             }
+             GlobalScope.launch(Dispatchers.IO) {
++                // Dismissing the notification is clearing the entry: local state first, so the
++                // list and the shade agree even if the read report below cannot be sent.
++                AlertSync.dismissed(context.applicationContext, subscriptionId, alertTag, sequenceId, messageId)
+                 val repository = Repository.getInstance(context)
+                 val subscription = repository.getSubscription(subscriptionId) ?: return@launch
+                 AckService.ack(context, subscription, identity)
+@@ -579,6 +589,7 @@ class NotificationService(val context: Context) {
+         const val BROADCAST_EXTRA_SUBSCRIPTION_ID = "subscriptionId"
+         const val BROADCAST_EXTRA_SEQUENCE_ID = "sequenceId"
+         const val BROADCAST_EXTRA_MESSAGE_ID = "messageId"
++        const val BROADCAST_EXTRA_ALERT_TAG = "alertTag"
+ 
+         const val BROADCAST_TYPE_DOWNLOAD_START = "io.heckel.ntfy.DOWNLOAD_ACTION_START"
+         const val BROADCAST_TYPE_DOWNLOAD_CANCEL = "io.heckel.ntfy.DOWNLOAD_ACTION_CANCEL"
+diff --git a/app/src/main/java/io/heckel/ntfy/ui/DetailActivity.kt b/app/src/main/java/io/heckel/ntfy/ui/DetailActivity.kt
+index a50fb88e..42fc63d5 100644
+--- a/app/src/main/java/io/heckel/ntfy/ui/DetailActivity.kt
++++ b/app/src/main/java/io/heckel/ntfy/ui/DetailActivity.kt
+@@ -38,6 +38,7 @@ import io.heckel.ntfy.db.Repository
+ import io.heckel.ntfy.db.Subscription
+ import io.heckel.ntfy.firebase.FirebaseMessenger
+ import io.heckel.ntfy.msg.AckService
++import io.heckel.ntfy.msg.AlertSync
+ import io.heckel.ntfy.msg.ApiService
+ import io.heckel.ntfy.msg.NotificationService
+ import io.heckel.ntfy.msg.Poller
+@@ -379,6 +380,10 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
+             override fun onSwiped(viewHolder: RecyclerView.ViewHolder, swipeDir: Int) {
+                 val notification = adapter.get(viewHolder.absoluteAdapterPosition)
+                 lifecycleScope.launch(Dispatchers.IO) {
++                    // The entry is gone from the list, so its notification - and the other state
++                    // of the same alert - must not stay in the shade.
++                    AlertSync.removed(this@DetailActivity, notification)
++                    repository.markAsRead(notification.id)
+                     repository.markAsDeleted(notification.id)
+                 }
+                 val snackbar = Snackbar.make(mainList, R.string.detail_item_snack_deleted, Snackbar.LENGTH_SHORT)
+@@ -905,6 +910,8 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
+             .setMessage(R.string.detail_clear_dialog_message)
+             .setPositiveButton(R.string.detail_clear_dialog_permanently_delete) { _, _ ->
+                 lifecycleScope.launch(Dispatchers.IO) {
++                    // Every popup this subscription still has goes with the entries it clears.
++                    AlertSync.cleared(this@DetailActivity, subscriptionId)
+                     repository.markAllAsDeleted(subscriptionId)
+                 }
+             }
+@@ -958,21 +965,28 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
+     private fun onNotificationClick(notification: Notification) {
+         if (actionMode != null) {
+             handleActionModeClick(notification)
+-        } else if (notification.click != "") {
+-            try {
+-                startActivity(Intent(ACTION_VIEW, notification.click.toUri()))
+-            } catch (e: Exception) {
+-                Log.w(TAG, "Cannot open click URL", e)
++        } else {
++            // Opening the entry is reading it: its dot goes, and its notification - including the
++            // other state of the same alert - leaves the shade.
++            lifecycleScope.launch(Dispatchers.IO) {
++                AlertSync.opened(this@DetailActivity, notification)
++            }
++            if (notification.click != "") {
++                try {
++                    startActivity(Intent(ACTION_VIEW, notification.click.toUri()))
++                } catch (e: Exception) {
++                    Log.w(TAG, "Cannot open click URL", e)
++                    runOnUiThread {
++                        Toast
++                            .makeText(this@DetailActivity, getString(R.string.detail_item_cannot_open_url, e.message), Toast.LENGTH_LONG)
++                            .show()
++                    }
++                }
++            } else {
+                 runOnUiThread {
+-                    Toast
+-                        .makeText(this@DetailActivity, getString(R.string.detail_item_cannot_open_url, e.message), Toast.LENGTH_LONG)
+-                        .show()
++                    copyToClipboard(this, "notification", decodeMessage(notification))
+                 }
+             }
+-        } else {
+-            runOnUiThread {
+-                copyToClipboard(this, "notification", decodeMessage(notification))
+-            }
+         }
+     }
+ 
+@@ -1014,7 +1028,15 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
+         val dialog = MaterialAlertDialogBuilder(this)
+             .setMessage(R.string.detail_action_mode_delete_dialog_message)
+             .setPositiveButton(R.string.detail_action_mode_delete_dialog_permanently_delete) { _, _ ->
+-                adapter.selected.map { notificationId -> viewModel.markAsDeleted(notificationId) }
++                val selected = adapter.selected.toList()
++                lifecycleScope.launch(Dispatchers.IO) {
++                    for (id in selected) {
++                        val notification = repository.getNotification(id) ?: continue
++                        AlertSync.removed(this@DetailActivity, notification)
++                        repository.markAsRead(id)
++                        repository.markAsDeleted(id)
++                    }
++                }
+                 finishActionMode()
+             }
+             .setNegativeButton(R.string.detail_action_mode_delete_dialog_cancel) { _, _ ->
+diff --git a/app/src/main/java/io/heckel/ntfy/ui/DetailAdapter.kt b/app/src/main/java/io/heckel/ntfy/ui/DetailAdapter.kt
+index 1684bf2a..8b70cd14 100644
+--- a/app/src/main/java/io/heckel/ntfy/ui/DetailAdapter.kt
++++ b/app/src/main/java/io/heckel/ntfy/ui/DetailAdapter.kt
+@@ -28,6 +28,7 @@ import com.google.android.material.button.MaterialButton
+ import com.stfalcon.imageviewer.StfalconImageViewer
+ import io.heckel.ntfy.R
+ import io.heckel.ntfy.db.*
++import io.heckel.ntfy.msg.AlertSync
+ import io.heckel.ntfy.msg.DownloadAttachmentWorker
+ import io.heckel.ntfy.msg.DownloadManager
+ import io.heckel.ntfy.msg.DownloadType
+@@ -114,6 +115,7 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope:
+ 
+             val context = itemView.context
+             val unmatchedTags = unmatchedTags(splitTags(notification.tags))
++                .filterNot { tag -> AlertSync.isIdentityTag(tag) }
+             val message = maybeAppendActionErrors(formatMessage(notification), notification)
+ 
+             dateView.text = formatDateShort(notification.timestamp)
+-- 
+2.53.0
+
