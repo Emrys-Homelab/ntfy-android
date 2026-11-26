@@ -160,6 +160,15 @@ class Repository(private val sharedPrefs: SharedPreferences, database: Database)
         notificationDao.markAsDeleted(notificationId)
     }
 
+    fun markAsRead(notificationId: String) {
+        notificationDao.markAsRead(notificationId)
+    }
+
+    /** Rows the list still shows: not deleted, newest first is the list's own ordering. */
+    fun getActiveNotifications(subscriptionId: Long): List<Notification> {
+        return notificationDao.listActive(subscriptionId)
+    }
+
     fun markAsDeletedBySequenceId(subscriptionId: Long, sequenceId: String) {
         notificationDao.markAsDeletedBySequenceId(subscriptionId, sequenceId)
     }

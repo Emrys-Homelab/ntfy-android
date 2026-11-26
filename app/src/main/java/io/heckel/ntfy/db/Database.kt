@@ -606,6 +606,9 @@ interface NotificationDao {
     @Query("SELECT * FROM notification WHERE deleted = 1 AND attachment_contentUri <> ''")
     fun listDeletedWithAttachments(): List<Notification>
 
+    @Query("SELECT * FROM notification WHERE subscriptionId = :subscriptionId AND deleted != 1")
+    fun listActive(subscriptionId: Long): List<Notification>
+
     @Query("SELECT DISTINCT icon_contentUri FROM notification WHERE deleted != 1 AND icon_contentUri <> ''")
     fun listActiveIconUris(): List<String>
 
@@ -632,6 +635,9 @@ interface NotificationDao {
 
     @Query("UPDATE notification SET deleted = 1 WHERE id = :notificationId")
     fun markAsDeleted(notificationId: String)
+
+    @Query("UPDATE notification SET notificationId = 0 WHERE id = :notificationId")
+    fun markAsRead(notificationId: String)
 
     @Query("UPDATE notification SET deleted = 1 WHERE subscriptionId = :subscriptionId AND sequenceId = :sequenceId")
     fun markAsDeletedBySequenceId(subscriptionId: Long, sequenceId: String)

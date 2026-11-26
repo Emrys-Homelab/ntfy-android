@@ -28,6 +28,7 @@ import com.google.android.material.button.MaterialButton
 import com.stfalcon.imageviewer.StfalconImageViewer
 import io.heckel.ntfy.R
 import io.heckel.ntfy.db.*
+import io.heckel.ntfy.msg.AlertSync
 import io.heckel.ntfy.msg.DownloadAttachmentWorker
 import io.heckel.ntfy.msg.DownloadManager
 import io.heckel.ntfy.msg.DownloadType
@@ -114,6 +115,7 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
 
             val context = itemView.context
             val unmatchedTags = unmatchedTags(splitTags(notification.tags))
+                .filterNot { tag -> AlertSync.isIdentityTag(tag) }
             val message = maybeAppendActionErrors(formatMessage(notification), notification)
 
             dateView.text = formatDateShort(notification.timestamp)

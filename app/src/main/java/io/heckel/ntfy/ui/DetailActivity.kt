@@ -38,6 +38,7 @@ import io.heckel.ntfy.db.Repository
 import io.heckel.ntfy.db.Subscription
 import io.heckel.ntfy.firebase.FirebaseMessenger
 import io.heckel.ntfy.msg.AckService
+import io.heckel.ntfy.msg.AlertSync
 import io.heckel.ntfy.msg.ApiService
 import io.heckel.ntfy.msg.NotificationService
 import io.heckel.ntfy.msg.Poller
@@ -379,6 +380,10 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
             override fun onSwiped(viewHolder: RecyclerView.ViewHolder, swipeDir: Int) {
                 val notification = adapter.get(viewHolder.absoluteAdapterPosition)
                 lifecycleScope.launch(Dispatchers.IO) {
+                    // The entry is gone from the list, so its notification - and the other state
+                    // of the same alert - must not stay in the shade.
+                    AlertSync.removed(this@DetailActivity, notification)
+                    repository.markAsRead(notification.id)
                     repository.markAsDeleted(notification.id)
                 }
                 val snackbar = Snackbar.make(mainList, R.string.detail_item_snack_deleted, Snackbar.LENGTH_SHORT)
@@ -905,6 +910,8 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
             .setMessage(R.string.detail_clear_dialog_message)
             .setPositiveButton(R.string.detail_clear_dialog_permanently_delete) { _, _ ->
                 lifecycleScope.launch(Dispatchers.IO) {
+                    // Every popup this subscription still has goes with the entries it clears.
+                    AlertSync.cleared(this@DetailActivity, subscriptionId)
                     repository.markAllAsDeleted(subscriptionId)
                 }
             }
@@ -958,20 +965,27 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
     private fun onNotificationClick(notification: Notification) {
         if (actionMode != null) {
             handleActionModeClick(notification)
-        } else if (notification.click != "") {
-            try {
-                startActivity(Intent(ACTION_VIEW, notification.click.toUri()))
-            } catch (e: Exception) {
-                Log.w(TAG, "Cannot open click URL", e)
-                runOnUiThread {
-                    Toast
-                        .makeText(this@DetailActivity, getString(R.string.detail_item_cannot_open_url, e.message), Toast.LENGTH_LONG)
-                        .show()
-                }
-            }
         } else {
-            runOnUiThread {
-                copyToClipboard(this, "notification", decodeMessage(notification))
+            // Opening the entry is reading it: its dot goes, and its notification - including the
+            // other state of the same alert - leaves the shade.
+            lifecycleScope.launch(Dispatchers.IO) {
+                AlertSync.opened(this@DetailActivity, notification)
+            }
+            if (notification.click != "") {
+                try {
+                    startActivity(Intent(ACTION_VIEW, notification.click.toUri()))
+                } catch (e: Exception) {
+                    Log.w(TAG, "Cannot open click URL", e)
+                    runOnUiThread {
+                        Toast
+                            .makeText(this@DetailActivity, getString(R.string.detail_item_cannot_open_url, e.message), Toast.LENGTH_LONG)
+                            .show()
+                    }
+                }
+            } else {
+                runOnUiThread {
+                    copyToClipboard(this, "notification", decodeMessage(notification))
+                }
             }
         }
     }
@@ -1014,7 +1028,15 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
         val dialog = MaterialAlertDialogBuilder(this)
             .setMessage(R.string.detail_action_mode_delete_dialog_message)
             .setPositiveButton(R.string.detail_action_mode_delete_dialog_permanently_delete) { _, _ ->
-                adapter.selected.map { notificationId -> viewModel.markAsDeleted(notificationId) }
+                val selected = adapter.selected.toList()
+                lifecycleScope.launch(Dispatchers.IO) {
+                    for (id in selected) {
+                        val notification = repository.getNotification(id) ?: continue
+                        AlertSync.removed(this@DetailActivity, notification)
+                        repository.markAsRead(id)
+                        repository.markAsDeleted(id)
+                    }
+                }
                 finishActionMode()
             }
             .setNegativeButton(R.string.detail_action_mode_delete_dialog_cancel) { _, _ ->

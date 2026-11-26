@@ -119,13 +119,19 @@ class NotificationService(val context: Context) {
     /**
      * Set the dismiss intent on every message notification, not only the insistent ones: a swipe
      * is a read, and the server needs it to tell replace from re-alert. The extras carry the
-     * identity so the receiver can ack without a database lookup by popup ID.
+     * identity so the receiver can ack without a database lookup by popup ID, plus the alert tag
+     * (when the publisher set one) so the list entry the notification belongs to can be cleared.
+     *
+     * The delete intent fires only when the operator dismisses the notification. Programmatic
+     * cancel - the app clearing popups, mark-as-read, an update replacing the same ID - does not
+     * send it, so this cannot loop back into the list.
      */
     private fun maybeSetDeleteIntent(builder: NotificationCompat.Builder, subscription: Subscription, notification: Notification) {
         val intent = Intent(context, DeleteBroadcastReceiver::class.java).apply {
             putExtra(BROADCAST_EXTRA_SUBSCRIPTION_ID, subscription.id)
             putExtra(BROADCAST_EXTRA_SEQUENCE_ID, notification.sequenceId)
             putExtra(BROADCAST_EXTRA_MESSAGE_ID, notification.id)
+            putExtra(BROADCAST_EXTRA_ALERT_TAG, AlertSync.identityTag(notification.tags) ?: "")
         }
         val pendingIntent = PendingIntent.getBroadcast(context, Random().nextInt(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         builder.setDeleteIntent(pendingIntent)
@@ -378,18 +384,22 @@ class NotificationService(val context: Context) {
      */
     class DeleteBroadcastReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            Log.d(TAG, "Notification dismissed: stopping insistent ring, reporting read")
+            Log.d(TAG, "Notification dismissed: stopping insistent ring, clearing the list entry")
             val mediaPlayer = Repository.getInstance(context).mediaPlayer
             mediaPlayer.stop()
 
             val subscriptionId = intent.getLongExtra(BROADCAST_EXTRA_SUBSCRIPTION_ID, 0L)
             val sequenceId = intent.getStringExtra(BROADCAST_EXTRA_SEQUENCE_ID) ?: ""
             val messageId = intent.getStringExtra(BROADCAST_EXTRA_MESSAGE_ID) ?: ""
+            val alertTag = intent.getStringExtra(BROADCAST_EXTRA_ALERT_TAG) ?: ""
             val identity = sequenceId.ifEmpty { messageId }
             if (subscriptionId == 0L || identity.isEmpty()) {
                 return
             }
             GlobalScope.launch(Dispatchers.IO) {
+                // Dismissing the notification is clearing the entry: local state first, so the
+                // list and the shade agree even if the read report below cannot be sent.
+                AlertSync.dismissed(context.applicationContext, subscriptionId, alertTag, sequenceId, messageId)
                 val repository = Repository.getInstance(context)
                 val subscription = repository.getSubscription(subscriptionId) ?: return@launch
                 AckService.ack(context, subscription, identity)
@@ -579,6 +589,7 @@ class NotificationService(val context: Context) {
         const val BROADCAST_EXTRA_SUBSCRIPTION_ID = "subscriptionId"
         const val BROADCAST_EXTRA_SEQUENCE_ID = "sequenceId"
         const val BROADCAST_EXTRA_MESSAGE_ID = "messageId"
+        const val BROADCAST_EXTRA_ALERT_TAG = "alertTag"
 
         const val BROADCAST_TYPE_DOWNLOAD_START = "io.heckel.ntfy.DOWNLOAD_ACTION_START"
         const val BROADCAST_TYPE_DOWNLOAD_CANCEL = "io.heckel.ntfy.DOWNLOAD_ACTION_CANCEL"
