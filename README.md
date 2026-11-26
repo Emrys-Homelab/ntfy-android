@@ -1,28 +1,94 @@
-# ntfy Android App
-This is the Android app for [ntfy](https://github.com/binwiederhier/ntfy) ([ntfy.sh](https://ntfy.sh)). You can find the app in [F-Droid](https://f-droid.org/packages/io.heckel.ntfy/) or the [Play Store](https://play.google.com/store/apps/details?id=io.heckel.ntfy), 
-or as .apk files on the [GitHub releases page](https://github.com/binwiederhier/ntfy-android/releases).
+# ntfy Android — homelab fork
 
-If you're downloading the APKs from GitHub, they are signed with a certificate with the following SHA-256 fingerprint: `6e145d7ae685eff75468e5067e03a6c3645453343e4e181dac8b6b17ff67489d`. You can also query the DNS TXT records for `ntfy.sh` to find this fingerprint.
+This is the emrys.dev homelab's fork of the [ntfy Android app](https://github.com/binwiederhier/ntfy-android),
+the client for the ntfy push server. It installs beside the official app and talks to the homelab's
+message registry: it reports reads, and it can reply to an alert from the notification.
 
-## Build
-For up-to-date building instructions, please see the [official docs](https://docs.ntfy.sh/develop/#android-app).
+**Upstream project: https://github.com/binwiederhier/ntfy-android**
 
-## Translations
-We're using [Weblate](https://hosted.weblate.org/projects/ntfy/) to translate the ntfy Android app. We'd love your participation.
+Upstream documents the app itself; this README describes only the fork. The unedited upstream
+README is preserved at
+[README.upstream.md](https://github.com/Emrys-Homelab/ntfy-android/blob/main/README.upstream.md).
 
-<a href="https://hosted.weblate.org/engage/ntfy/">
-<img src="https://hosted.weblate.org/widgets/ntfy/-/multi-blue.svg" alt="Translation status" />
-</a>
+## What this fork changes
 
-## License
-Made with ❤️ by [Philipp C. Heckel](https://heckel.io), distributed under the [Apache License 2.0](LICENSE).
+- **0001 — installs alongside ntfy.** `applicationId` becomes `dev.emrys.ntfy`, with its own
+  launcher label, deep-link scheme and broadcast actions; the official `io.heckel.ntfy` app is
+  untouched.
+- **0002 — reports reads to the message registry.** An `AckService` posts
+  `POST /v1/messages/<topic>/<identity>/ack` when a notification is tapped, swiped away, cleared by
+  a `view` action, or when the detail list is closed.
+- **0003 — release signing from `signing.properties`.** An opt-in `signingConfig` read from a
+  gitignored file; upstream behaviour is unchanged when the file is absent.
+- **0004 — posts replies.** `ReplyService` sends typed text to the action's `url` with the
+  subscription's transport and the action's fixed headers.
+- **0005 — renders the reply UI.** The reply button in the notification and detail list, and the
+  dialog that composes the reply.
+- **0006 — versionCode 64.** So `homelab.2` installs as an upgrade of `homelab.1`.
 
-Thank you to these fantastic resources:
-* [RecyclerViewKotlin](https://github.com/android/views-widgets-samples/tree/main/RecyclerViewKotlin) (Apache 2.0)
-* [Just another Hacker News Android client](https://github.com/manoamaro/another-hacker-news-client) (MIT)
-* [Android Room with a View](https://github.com/googlecodelabs/android-room-with-a-view/tree/kotlin) (Apache 2.0)
-* [Firebase Messaging Example](https://github.com/firebase/quickstart-android/blob/7147f60451b3eeaaa05fc31208ffb67e2df73c3c/messaging/app/src/main/java/com/google/firebase/quickstart/fcm/kotlin/MyFirebaseMessagingService.kt) (Apache 2.0)
-* [Designing a logo with Inkscape](https://www.youtube.com/watch?v=r2Kv61cd2P4)
-* [Foreground service](https://robertohuertas.com/2019/06/29/android_foreground_services/)
-* [github/gemoji](https://github.com/github/gemoji) (MIT) for as data source for an up-to-date [emoji.json](https://raw.githubusercontent.com/github/gemoji/master/db/emoji.json) file
-* [emoji-java](https://github.com/vdurmont/emoji-java) (MIT) has been stripped and inlined to use the emoji.json file
+## Branches
+
+| Branch | What it is |
+| --- | --- |
+| `main` | upstream tag `v1.25.2` plus one documentation commit: this README, `README.upstream.md`, `FORK.md` and `patches/`. No code changes. |
+| `homelab` | the fork: upstream `v1.25.2` plus the six patches, and the same README. This is the branch to build. |
+
+Base: upstream tag `v1.25.2`, commit `51730a0f06cebfad59f1b7bc0cb6d5c47082b032`.
+
+## Build and deploy
+
+The artefact is an APK, not a container image, so `~/homelab/scripts/build-image.sh` does not
+apply. It is built from `homelab` with Gradle 9.2.1, AGP 9.0.0, Kotlin 2.2 and JDK 21 against
+Android SDK 36, and signed with the homelab release key (kept in
+`~/backup/keys/ntfy-android-signing.sops.yaml`; Android refuses an update signed by another key).
+
+The published build is `ntfy-android-1.25.2-homelab.2.apk`, versionCode 64:
+
+- download: <https://notify.emrys.dev/dl/ntfy-android-1.25.2-homelab.2.apk>
+- sha256: `eb84e26727479e86aad500a934c8be67df509d9d915a63126fcab8059c4341ff`
+
+`~/backup/gitops/apps/notify/dl-index.yaml` pins that file and its hash, and the APK is served
+from the `notify-dl` volume. A new build means a new APK, a new hash, and a commit there.
+
+## Patches
+
+The series is in [`patches/`](https://github.com/Emrys-Homelab/ntfy-android/tree/main/patches),
+one file per commit. Applying it to `main` reproduces the code on `homelab` (`main` also carries
+the `FORK.md` and `patches/` this step uses):
+
+```sh
+git clone https://github.com/Emrys-Homelab/ntfy-android.git
+cd ntfy-android
+git checkout main
+git am patches/*.patch
+```
+
+To rebase onto a newer upstream release:
+
+```sh
+git fetch https://github.com/binwiederhier/ntfy-android 'refs/tags/v*:refs/tags/v*'
+git checkout -B rebase v1.26.0
+git am -3 patches/*.patch          # resolve conflicts here
+git format-patch v1.26.0..rebase -o patches/
+```
+
+Then point `homelab` at the rebased branch, rebuild `main` as the new tag plus a documentation
+commit carrying `README.md`, `README.upstream.md`, `FORK.md` and the regenerated `patches/`,
+rebuild and sign the APK, and update the hash in `~/backup`.
+
+## Caveats
+
+- It is a separate app (`dev.emrys.ntfy`): it installs **beside** the official client, with its own
+  data, and is not an update of the Play Store or F-Droid build.
+- Updates must be signed with the same homelab key; a build signed with a different key will not
+  install over this one.
+- The ack and reply calls are proven against the server, but **no on-device run of the reply path
+  has been recorded**.
+- It expects the server fork's `/v1/messages/…/ack` endpoint. Against stock ntfy the ack answers
+  404 and is dropped quietly; the app still works, and a later update re-alerts instead of
+  replacing the notification.
+
+## Licence
+
+Unchanged from upstream: **Apache-2.0**
+([LICENSE](https://github.com/Emrys-Homelab/ntfy-android/blob/main/LICENSE)).
