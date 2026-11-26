@@ -1,0 +1,321 @@
+From eb32830faf0626dcb8eb15728806b4157118d403 Mon Sep 17 00:00:00 2001
+From: Emrys Homelab <homelab@emrys.dev>
+Date: Sun, 22 Nov 2026 16:13:10 -0600
+Subject: [PATCH 2/3] ack: report reads to the message registry
+
+---
+ .../main/java/io/heckel/ntfy/db/Database.kt   |  3 +
+ .../main/java/io/heckel/ntfy/db/Repository.kt |  4 +
+ .../java/io/heckel/ntfy/msg/AckService.kt     | 80 +++++++++++++++++++
+ .../io/heckel/ntfy/msg/NotificationService.kt | 53 +++++++++---
+ .../java/io/heckel/ntfy/ui/DetailActivity.kt  | 26 +++++-
+ 5 files changed, 153 insertions(+), 13 deletions(-)
+ create mode 100644 app/src/main/java/io/heckel/ntfy/msg/AckService.kt
+
+diff --git a/app/src/main/java/io/heckel/ntfy/db/Database.kt b/app/src/main/java/io/heckel/ntfy/db/Database.kt
+index 657d7a6..505e40f 100644
+--- a/app/src/main/java/io/heckel/ntfy/db/Database.kt
++++ b/app/src/main/java/io/heckel/ntfy/db/Database.kt
+@@ -624,6 +624,9 @@ interface NotificationDao {
+     @Query("UPDATE notification SET notificationId = 0 WHERE subscriptionId = :subscriptionId")
+     fun markAllAsRead(subscriptionId: Long)
+ 
++    @Query("SELECT * FROM notification WHERE subscriptionId = :subscriptionId AND notificationId != 0 AND deleted != 1")
++    fun listUnread(subscriptionId: Long): List<Notification>
++
+     @Query("UPDATE notification SET notificationId = 0 WHERE subscriptionId = :subscriptionId AND sequenceId = :sequenceId")
+     fun markAsReadBySequenceId(subscriptionId: Long, sequenceId: String)
+ 
+diff --git a/app/src/main/java/io/heckel/ntfy/db/Repository.kt b/app/src/main/java/io/heckel/ntfy/db/Repository.kt
+index d68f803..5bbdc15 100644
+--- a/app/src/main/java/io/heckel/ntfy/db/Repository.kt
++++ b/app/src/main/java/io/heckel/ntfy/db/Repository.kt
+@@ -185,6 +185,10 @@ class Repository(private val sharedPrefs: SharedPreferences, database: Database)
+         notificationDao.markAllAsRead(subscriptionId)
+     }
+ 
++    fun getUnreadNotifications(subscriptionId: Long): List<Notification> {
++        return notificationDao.listUnread(subscriptionId)
++    }
++
+     fun markAsReadBySequenceId(subscriptionId: Long, sequenceId: String) {
+         notificationDao.markAsReadBySequenceId(subscriptionId, sequenceId)
+     }
+diff --git a/app/src/main/java/io/heckel/ntfy/msg/AckService.kt b/app/src/main/java/io/heckel/ntfy/msg/AckService.kt
+new file mode 100644
+index 0000000..da9ad4d
+--- /dev/null
++++ b/app/src/main/java/io/heckel/ntfy/msg/AckService.kt
+@@ -0,0 +1,80 @@
++package io.heckel.ntfy.msg
++
++import android.content.Context
++import io.heckel.ntfy.db.Notification
++import io.heckel.ntfy.db.Repository
++import io.heckel.ntfy.db.Subscription
++import io.heckel.ntfy.util.HttpUtil
++import io.heckel.ntfy.util.Log
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.GlobalScope
++import kotlinx.coroutines.launch
++import okhttp3.RequestBody.Companion.toRequestBody
++import java.net.URLEncoder
++import java.util.concurrent.ConcurrentHashMap
++
++/**
++ * Reports a read to a forked ntfy server: POST /v1/messages/<topic>/<identity>/ack.
++ *
++ * The identity is the sequence ID, falling back to the message ID - the same rule the server uses
++ * (sequenceId ?: id), and what a stock publish without a sequence ID is registered under.
++ *
++ * Best effort on purpose. A lost ack only makes a later update re-alert instead of replacing;
++ * it never makes the UI wrong. A 404 (unknown or expired identity) and a 403 (no read permission)
++ * are logged and dropped: neither is actionable in the app, and retrying cannot fix either.
++ */
++object AckService {
++    private const val TAG = "NtfyAckService"
++    private val inFlight = ConcurrentHashMap.newKeySet<String>()
++
++    fun ack(context: Context, subscription: Subscription, notification: Notification) {
++        ack(context, subscription, notification.sequenceId.ifEmpty { notification.id })
++    }
++
++    fun ackAll(context: Context, subscription: Subscription, notifications: List<Notification>) {
++        notifications.forEach { notification -> ack(context, subscription, notification) }
++    }
++
++    fun ack(context: Context, subscription: Subscription, identity: String) {
++        if (identity.isEmpty()) {
++            return
++        }
++        val key = "${subscription.baseUrl}/${subscription.topic}/$identity"
++        if (!inFlight.add(key)) {
++            return
++        }
++        GlobalScope.launch(Dispatchers.IO) {
++            try {
++                post(context.applicationContext, subscription, identity)
++            } finally {
++                inFlight.remove(key)
++            }
++        }
++    }
++
++    private suspend fun post(context: Context, subscription: Subscription, identity: String) {
++        val repository = Repository.getInstance(context)
++        val user = repository.getUser(subscription.baseUrl)
++        val customHeaders = repository.getCustomHeaders(subscription.baseUrl)
++        val url = "${subscription.baseUrl}/v1/messages/${encode(subscription.topic)}/${encode(identity)}/ack"
++        try {
++            val request = HttpUtil.requestBuilder(url, user, customHeaders)
++                .post(ByteArray(0).toRequestBody(null))
++                .build()
++            HttpUtil.defaultClient(context, subscription.baseUrl).newCall(request).execute().use { response ->
++                when {
++                    response.isSuccessful -> Log.d(TAG, "Recorded read for $url")
++                    response.code == 404 -> Log.d(TAG, "Not acking $url: unknown or expired identity (404)")
++                    response.code == 401 || response.code == 403 ->
++                        Log.w(TAG, "Not acking $url: no read permission (${response.code})")
++                    else -> Log.w(TAG, "Not acking $url: unexpected response ${response.code}")
++                }
++            }
++        } catch (e: Exception) {
++            // Offline, cancelled, DNS or TLS problem: one attempt, no retry loop.
++            Log.d(TAG, "Ack for $url not sent: ${e.message}")
++        }
++    }
++
++    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
++}
+diff --git a/app/src/main/java/io/heckel/ntfy/msg/NotificationService.kt b/app/src/main/java/io/heckel/ntfy/msg/NotificationService.kt
+index 35d9767..31a9af3 100644
+--- a/app/src/main/java/io/heckel/ntfy/msg/NotificationService.kt
++++ b/app/src/main/java/io/heckel/ntfy/msg/NotificationService.kt
+@@ -21,6 +21,8 @@ import io.heckel.ntfy.ui.MainActivity
+ import io.heckel.ntfy.util.*
+ import java.util.*
+ import androidx.core.net.toUri
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.GlobalScope
+ import kotlinx.coroutines.launch
+ 
+ class NotificationService(val context: Context) {
+@@ -97,7 +99,7 @@ class NotificationService(val context: Context) {
+             .setAutoCancel(true) // Cancel when notification is clicked
+         setStyleAndText(builder, subscription, notification) // Preview picture or big text style
+         setClickAction(builder, subscription, notification)
+-        maybeSetDeleteIntent(builder, insistent)
++        maybeSetDeleteIntent(builder, subscription, notification)
+         maybeSetSound(builder, insistent, update)
+         maybeSetProgress(builder, notification)
+         maybeAddOpenAction(builder, notification)
+@@ -113,12 +115,18 @@ class NotificationService(val context: Context) {
+         notificationManager.notify(notification.notificationId, builder.build())
+     }
+ 
+-    private fun maybeSetDeleteIntent(builder: NotificationCompat.Builder, insistent: Boolean) {
+-        if (!insistent) {
+-            return
++    /**
++     * Set the dismiss intent on every message notification, not only the insistent ones: a swipe
++     * is a read, and the server needs it to tell replace from re-alert. The extras carry the
++     * identity so the receiver can ack without a database lookup by popup ID.
++     */
++    private fun maybeSetDeleteIntent(builder: NotificationCompat.Builder, subscription: Subscription, notification: Notification) {
++        val intent = Intent(context, DeleteBroadcastReceiver::class.java).apply {
++            putExtra(BROADCAST_EXTRA_SUBSCRIPTION_ID, subscription.id)
++            putExtra(BROADCAST_EXTRA_SEQUENCE_ID, notification.sequenceId)
++            putExtra(BROADCAST_EXTRA_MESSAGE_ID, notification.id)
+         }
+-        val intent = Intent(context, DeleteBroadcastReceiver::class.java)
+-        val pendingIntent = PendingIntent.getBroadcast(context, Random().nextInt(), intent, PendingIntent.FLAG_IMMUTABLE)
++        val pendingIntent = PendingIntent.getBroadcast(context, Random().nextInt(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+         builder.setDeleteIntent(pendingIntent)
+     }
+ 
+@@ -185,14 +193,14 @@ class NotificationService(val context: Context) {
+ 
+     private fun setClickAction(builder: NotificationCompat.Builder, subscription: Subscription, notification: Notification) {
+         if (notification.click == "") {
+-            builder.setContentIntent(detailActivityIntent(subscription))
++            builder.setContentIntent(detailActivityIntent(subscription, notification))
+         } else {
+             try {
+                 val uri = notification.click.toUri()
+                 val viewIntent = PendingIntent.getActivity(context, Random().nextInt(), Intent(Intent.ACTION_VIEW, uri), PendingIntent.FLAG_IMMUTABLE)
+                 builder.setContentIntent(viewIntent)
+             } catch (_: Exception) {
+-                builder.setContentIntent(detailActivityIntent(subscription))
++                builder.setContentIntent(detailActivityIntent(subscription, notification))
+             }
+         }
+     }
+@@ -344,18 +352,31 @@ class NotificationService(val context: Context) {
+     }
+ 
+     /**
+-     * Receives a broadcast when a notification is swiped away. This is currently
+-     * only called for notifications with an insistent sound.
++     * Receives a broadcast when a notification is dismissed (swiped away, or cleared by auto-cancel).
++     * It stops an insistent ring if one is playing, and reports the read to the server.
+      */
+     class DeleteBroadcastReceiver : BroadcastReceiver() {
+         override fun onReceive(context: Context, intent: Intent) {
+-            Log.d(TAG, "Media player: Stopping insistent ring")
++            Log.d(TAG, "Notification dismissed: stopping insistent ring, reporting read")
+             val mediaPlayer = Repository.getInstance(context).mediaPlayer
+             mediaPlayer.stop()
++
++            val subscriptionId = intent.getLongExtra(BROADCAST_EXTRA_SUBSCRIPTION_ID, 0L)
++            val sequenceId = intent.getStringExtra(BROADCAST_EXTRA_SEQUENCE_ID) ?: ""
++            val messageId = intent.getStringExtra(BROADCAST_EXTRA_MESSAGE_ID) ?: ""
++            val identity = sequenceId.ifEmpty { messageId }
++            if (subscriptionId == 0L || identity.isEmpty()) {
++                return
++            }
++            GlobalScope.launch(Dispatchers.IO) {
++                val repository = Repository.getInstance(context)
++                val subscription = repository.getSubscription(subscriptionId) ?: return@launch
++                AckService.ack(context, subscription, identity)
++            }
+         }
+     }
+ 
+-    private fun detailActivityIntent(subscription: Subscription): PendingIntent? {
++    private fun detailActivityIntent(subscription: Subscription, notification: Notification): PendingIntent? {
+         val intent = Intent(context, DetailActivity::class.java).apply {
+             putExtra(MainActivity.EXTRA_SUBSCRIPTION_ID, subscription.id)
+             putExtra(MainActivity.EXTRA_SUBSCRIPTION_BASE_URL, subscription.baseUrl)
+@@ -363,6 +384,7 @@ class NotificationService(val context: Context) {
+             putExtra(MainActivity.EXTRA_SUBSCRIPTION_DISPLAY_NAME, displayName(appBaseUrl, subscription))
+             putExtra(MainActivity.EXTRA_SUBSCRIPTION_INSTANT, subscription.instant)
+             putExtra(MainActivity.EXTRA_SUBSCRIPTION_MUTED_UNTIL, subscription.mutedUntil)
++            putExtra(DetailActivity.EXTRA_ACK_IDENTITY, notification.sequenceId.ifEmpty { notification.id })
+         }
+         return TaskStackBuilder.create(context).run {
+             addNextIntentWithParentStack(intent) // Add the intent, which inflates the back stack
+@@ -504,6 +526,10 @@ class NotificationService(val context: Context) {
+                 app.ioScope.launch {
+                     val repository = Repository.getInstance(app)
+                     repository.markAsReadBySequenceId(subscriptionId, sequenceId)
++                    val subscription = repository.getSubscription(subscriptionId)
++                    if (subscription != null) {
++                        AckService.ack(app, subscription, sequenceId)
++                    }
+                 }
+             }
+ 
+@@ -528,6 +554,9 @@ class NotificationService(val context: Context) {
+         const val BROADCAST_EXTRA_TYPE = "type"
+         const val BROADCAST_EXTRA_NOTIFICATION_ID = "notificationId"
+         const val BROADCAST_EXTRA_ACTION_ID = "actionId"
++        const val BROADCAST_EXTRA_SUBSCRIPTION_ID = "subscriptionId"
++        const val BROADCAST_EXTRA_SEQUENCE_ID = "sequenceId"
++        const val BROADCAST_EXTRA_MESSAGE_ID = "messageId"
+ 
+         const val BROADCAST_TYPE_DOWNLOAD_START = "io.heckel.ntfy.DOWNLOAD_ACTION_START"
+         const val BROADCAST_TYPE_DOWNLOAD_CANCEL = "io.heckel.ntfy.DOWNLOAD_ACTION_CANCEL"
+diff --git a/app/src/main/java/io/heckel/ntfy/ui/DetailActivity.kt b/app/src/main/java/io/heckel/ntfy/ui/DetailActivity.kt
+index b2554a8..a50fb88 100644
+--- a/app/src/main/java/io/heckel/ntfy/ui/DetailActivity.kt
++++ b/app/src/main/java/io/heckel/ntfy/ui/DetailActivity.kt
+@@ -37,6 +37,7 @@ import io.heckel.ntfy.db.Notification
+ import io.heckel.ntfy.db.Repository
+ import io.heckel.ntfy.db.Subscription
+ import io.heckel.ntfy.firebase.FirebaseMessenger
++import io.heckel.ntfy.msg.AckService
+ import io.heckel.ntfy.msg.ApiService
+ import io.heckel.ntfy.msg.NotificationService
+ import io.heckel.ntfy.msg.Poller
+@@ -190,13 +191,31 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
+         val howToLink = findViewById<TextView>(R.id.detail_how_to_link)
+         howToLink.isVisible = BuildConfig.PAYMENT_LINKS_AVAILABLE
+ 
+-        // Handle direct deep links to topic "ntfy://..."
++        // Handle direct deep links to topic "emrysntfy://..."
+         val url = intent?.data
+         if (intent?.action == ACTION_VIEW && url != null) {
+             maybeSubscribeAndLoadView(url)
+         } else {
+             loadView()
+         }
++
++        // A notification tap carries the identity it was opened for; report that read right away.
++        ackTappedNotification()
++    }
++
++    /**
++     * The notification's content intent carries the identity, so a tap that opens this screen
++     * acks exactly the message that was tapped. The rest of the list is acked in onPause().
++     */
++    private fun ackTappedNotification() {
++        val identity = intent.getStringExtra(EXTRA_ACK_IDENTITY) ?: return
++        if (subscriptionId == 0L) {
++            return
++        }
++        lifecycleScope.launch(Dispatchers.IO) {
++            val subscription = repository.getSubscription(subscriptionId) ?: return@launch
++            AckService.ack(this@DetailActivity, subscription, identity)
++        }
+     }
+ 
+     private fun maybeSubscribeAndLoadView(url: Uri) {
+@@ -549,7 +568,11 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
+         GlobalScope.launch(Dispatchers.IO) {
+             // Note: This is here and not in onDestroy/onStop, because we want to clear notifications as early
+             // as possible, so that we don't see the "new" bubble in the main list anymore.
++            val unread = repository.getUnreadNotifications(subscriptionId)
+             repository.markAllAsRead(subscriptionId)
++            // Opening this list is reading it: tell the server before the row's state is gone.
++            val subscription = repository.getSubscription(subscriptionId) ?: return@launch
++            AckService.ackAll(this@DetailActivity, subscription, unread)
+         }
+         Log.d(TAG, "onPause hook: Marking subscription $subscriptionId as 'not open'")
+         repository.detailViewSubscriptionId.set(0) // Mark as closed
+@@ -1028,5 +1051,6 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
+         const val EXTRA_SUBSCRIPTION_BASE_URL = "baseUrl"
+         const val EXTRA_SUBSCRIPTION_TOPIC = "topic"
+         const val EXTRA_SUBSCRIPTION_DISPLAY_NAME = "displayName"
++        const val EXTRA_ACK_IDENTITY = "ackIdentity"
+     }
+ }

@@ -1,0 +1,60 @@
+From f075edad939043c85487f5626693c225ba279a93 Mon Sep 17 00:00:00 2001
+From: Emrys Homelab <homelab@emrys.dev>
+Date: Sun, 22 Nov 2026 16:13:16 -0600
+Subject: [PATCH 3/3] build: sign releases from local signing.properties
+
+---
+ .gitignore       |  3 +++
+ app/build.gradle | 21 +++++++++++++++++++++
+ 2 files changed, 24 insertions(+)
+
+diff --git a/.gitignore b/.gitignore
+index 1bb2558..34f8ecc 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -57,3 +57,6 @@ proguard-project.txt
+ # Android Studio/IDEA
+ *.iml
+ .idea
++
++# Release signing config (keystore path and passwords)
++signing.properties
+diff --git a/app/build.gradle b/app/build.gradle
+index 3c8adaa..3b04c86 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -32,6 +32,24 @@ android {
+         }
+     }
+ 
++    /**
++     * Release signing is opt-in and never in git. A `signing.properties` at the repo root supplies
++     * storeFile/storePassword/keyAlias/keyPassword; without that file the release variant is
++     * unsigned, exactly as upstream. The keystore itself lives outside the checkout.
++     */
++    signingConfigs {
++        if (rootProject.file("signing.properties").exists()) {
++            release {
++                def props = new Properties()
++                rootProject.file("signing.properties").withInputStream { props.load(it) }
++                storeFile rootProject.file(props.storeFile)
++                storePassword props.storePassword
++                keyAlias props.keyAlias
++                keyPassword props.keyPassword
++            }
++        }
++    }
++
+     buildTypes {
+         release {
+             minifyEnabled false
+@@ -40,6 +58,9 @@ android {
+             // DEV/TEST ONLY: Uncomment this to test the release build with a debug key.
+             //                This is required to test against the production Firebase config.
+             // signingConfig signingConfigs.debug
++            if (signingConfigs.findByName("release") != null) {
++                signingConfig signingConfigs.release
++            }
+         }
+         debug {
+             minifyEnabled false

@@ -1,0 +1,22 @@
+From e02d212612155601d1133f4b8d0a505a8c61b447 Mon Sep 17 00:00:00 2001
+From: Emrys Homelab <homelab@emrys.dev>
+Date: Mon, 23 Nov 2026 20:25:40 +0000
+Subject: [PATCH 3/3] build: versionCode 64 for the reply build
+
+---
+ app/build.gradle | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 3b04c860..d9ae757e 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -17,7 +17,7 @@ android {
+         minSdkVersion 26
+         targetSdkVersion 36
+ 
+-        versionCode 63
++        versionCode 64
+         versionName "1.25.2"
+ 
+         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"

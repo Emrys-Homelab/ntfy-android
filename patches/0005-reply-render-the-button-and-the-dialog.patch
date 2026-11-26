@@ -1,0 +1,451 @@
+From c3c39969a1979d63fdb6b5941e0893679cc57e18 Mon Sep 17 00:00:00 2001
+From: Emrys Homelab <homelab@emrys.dev>
+Date: Mon, 23 Nov 2026 20:25:40 +0000
+Subject: [PATCH 2/3] reply: render the button and the dialog
+
+---
+ app/src/main/AndroidManifest.xml              |   9 +
+ .../main/java/io/heckel/ntfy/msg/Message.kt   |   8 +-
+ .../io/heckel/ntfy/msg/NotificationService.kt |  24 ++-
+ .../java/io/heckel/ntfy/ui/DetailAdapter.kt   |   7 +
+ .../java/io/heckel/ntfy/ui/ReplyActivity.kt   | 167 ++++++++++++++++++
+ app/src/main/res/layout/dialog_reply.xml      |  83 +++++++++
+ app/src/main/res/values/strings.xml           |  11 ++
+ app/src/main/res/values/themes.xml            |   6 +
+ 8 files changed, 310 insertions(+), 5 deletions(-)
+ create mode 100644 app/src/main/java/io/heckel/ntfy/ui/ReplyActivity.kt
+ create mode 100644 app/src/main/res/layout/dialog_reply.xml
+
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index dc6130a6..d95e592e 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -97,6 +97,15 @@
+                 android:exported="false">
+         </activity>
+ 
++        <!-- Dialog for the "reply" action button; launched from the notification, never shown in recents -->
++        <activity
++                android:name=".ui.ReplyActivity"
++                android:excludeFromRecents="true"
++                android:exported="false"
++                android:theme="@style/Theme.App.ReplyDialog"
++                android:windowSoftInputMode="stateVisible|adjustResize">
++        </activity>
++
+         <!-- UnifiedPush link activity to facilitate distributor selection, see https://unifiedpush.org/developers/spec/android/#link-activity -->
+         <activity android:name=".up.LinkActivity" android:exported="true">
+             <intent-filter>
+diff --git a/app/src/main/java/io/heckel/ntfy/msg/Message.kt b/app/src/main/java/io/heckel/ntfy/msg/Message.kt
+index d20720a7..b7e75473 100644
+--- a/app/src/main/java/io/heckel/ntfy/msg/Message.kt
++++ b/app/src/main/java/io/heckel/ntfy/msg/Message.kt
+@@ -37,11 +37,11 @@ data class MessageAttachment(
+ data class MessageAction(
+     val id: String,
+     val action: String,
+-    val label: String, // "view", "broadcast", "http", or "copy"
++    val label: String, // "view", "broadcast", "http", "copy", or "reply"
+     val clear: Boolean?, // clear notification after successful execution
+-    val url: String?, // used in "view" and "http" actions
+-    val method: String?, // used in "http" action, default is POST (!)
+-    val headers: Map<String,String>?, // used in "http" action
++    val url: String?, // used in "view", "http" and "reply" actions
++    val method: String?, // used in "http" and "reply" actions, default is POST (!)
++    val headers: Map<String,String>?, // used in "http" and "reply" actions
+     val body: String?, // used in "http" action
+     val intent: String?, // used in "broadcast" action
+     val extras: Map<String,String>?, // used in "broadcast" action
+diff --git a/app/src/main/java/io/heckel/ntfy/msg/NotificationService.kt b/app/src/main/java/io/heckel/ntfy/msg/NotificationService.kt
+index 31a9af35..27158919 100644
+--- a/app/src/main/java/io/heckel/ntfy/msg/NotificationService.kt
++++ b/app/src/main/java/io/heckel/ntfy/msg/NotificationService.kt
+@@ -18,6 +18,7 @@ import io.heckel.ntfy.db.Notification
+ import io.heckel.ntfy.ui.Colors
+ import io.heckel.ntfy.ui.DetailActivity
+ import io.heckel.ntfy.ui.MainActivity
++import io.heckel.ntfy.ui.ReplyActivity
+ import io.heckel.ntfy.util.*
+ import java.util.*
+ import androidx.core.net.toUri
+@@ -274,12 +275,32 @@ class NotificationService(val context: Context) {
+                 } else {
+                     addViewUserActionWithoutClear(builder, action)
+                 }
++            } else if (actionType == ACTION_REPLY) {
++                addReplyUserAction(builder, notification, action)
+             } else {
+                 addHttpBroadcastOrCopyUserAction(builder, notification, action)
+             }
+         }
+     }
+ 
++    /**
++     * Add the "reply" button. It opens ReplyActivity directly, not through a broadcast: Android 12+
++     * blocks notification trampolines, and the dialog must keep the typed text when a POST fails.
++     */
++    private fun addReplyUserAction(builder: NotificationCompat.Builder, notification: Notification, action: Action) {
++        if (action.url.isNullOrBlank()) {
++            Log.w(TAG, "Not adding reply action without a url")
++            return
++        }
++        try {
++            val intent = ReplyActivity.intent(context, notification, action)
++            val pendingIntent = PendingIntent.getActivity(context, Random().nextInt(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
++            builder.addAction(NotificationCompat.Action.Builder(0, formatActionLabel(action), pendingIntent).build())
++        } catch (e: Exception) {
++            Log.w(TAG, "Unable to add reply user action", e)
++        }
++    }
++
+     /**
+      * Open the URL and do NOT cancel the notification (clear=false). This uses a normal Intent with the given URL.
+      * The other case is much more interesting.
+@@ -331,7 +352,7 @@ class NotificationService(val context: Context) {
+ 
+     /**
+      * Receives the broadcast from
+-     * - the "http", "broadcast", and "copy" action button (the "view" action is handled differently)
++     * - the "http", "broadcast", and "copy" action button ("view" and "reply" are handled differently)
+      * - the "download"/"cancel" action button
+      *
+      * Then queues a Worker via WorkManager to execute the action in the background
+@@ -550,6 +571,7 @@ class NotificationService(val context: Context) {
+         const val ACTION_HTTP = "http"
+         const val ACTION_BROADCAST = "broadcast"
+         const val ACTION_COPY = "copy"
++        const val ACTION_REPLY = "reply"
+ 
+         const val BROADCAST_EXTRA_TYPE = "type"
+         const val BROADCAST_EXTRA_NOTIFICATION_ID = "notificationId"
+diff --git a/app/src/main/java/io/heckel/ntfy/ui/DetailAdapter.kt b/app/src/main/java/io/heckel/ntfy/ui/DetailAdapter.kt
+index 00eff09c..1684bf2a 100644
+--- a/app/src/main/java/io/heckel/ntfy/ui/DetailAdapter.kt
++++ b/app/src/main/java/io/heckel/ntfy/ui/DetailAdapter.kt
+@@ -33,6 +33,7 @@ import io.heckel.ntfy.msg.DownloadManager
+ import io.heckel.ntfy.msg.DownloadType
+ import io.heckel.ntfy.msg.NotificationService
+ import io.heckel.ntfy.msg.NotificationService.Companion.ACTION_COPY
++import io.heckel.ntfy.msg.NotificationService.Companion.ACTION_REPLY
+ import io.heckel.ntfy.msg.NotificationService.Companion.ACTION_VIEW
+ import io.heckel.ntfy.util.*
+ import io.noties.markwon.Markwon
+@@ -517,6 +518,7 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope:
+             when (action.action) {
+                 ACTION_VIEW -> runViewAction(context, action)
+                 ACTION_COPY -> runCopyAction(context, action)
++                ACTION_REPLY -> runReplyAction(context, notification, action)
+                 else -> runOtherUserAction(context, notification, action)
+             }
+             return true
+@@ -543,6 +545,11 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope:
+             copyToClipboard(context, action.label, value)
+         }
+ 
++        private fun runReplyAction(context: Context, notification: Notification, action: Action) {
++            // The dialog belongs to this activity, so no NEW_TASK flag is needed.
++            context.startActivity(ReplyActivity.intent(context, notification, action))
++        }
++
+         private fun runOtherUserAction(context: Context, notification: Notification, action: Action) {
+             val intent = Intent(context, NotificationService.UserActionBroadcastReceiver::class.java).apply {
+                 putExtra(NotificationService.BROADCAST_EXTRA_TYPE, NotificationService.BROADCAST_TYPE_USER_ACTION)
+diff --git a/app/src/main/java/io/heckel/ntfy/ui/ReplyActivity.kt b/app/src/main/java/io/heckel/ntfy/ui/ReplyActivity.kt
+new file mode 100644
+index 00000000..8d34ecbe
+--- /dev/null
++++ b/app/src/main/java/io/heckel/ntfy/ui/ReplyActivity.kt
+@@ -0,0 +1,167 @@
++package io.heckel.ntfy.ui
++
++import android.content.Context
++import android.content.Intent
++import android.os.Bundle
++import android.view.View
++import android.view.WindowManager
++import android.widget.ProgressBar
++import android.widget.TextView
++import android.widget.Toast
++import androidx.appcompat.app.AppCompatActivity
++import androidx.lifecycle.lifecycleScope
++import com.google.android.material.button.MaterialButton
++import com.google.android.material.textfield.TextInputEditText
++import io.heckel.ntfy.R
++import io.heckel.ntfy.db.Action
++import io.heckel.ntfy.db.Notification
++import io.heckel.ntfy.db.Repository
++import io.heckel.ntfy.db.Subscription
++import io.heckel.ntfy.msg.NotificationService
++import io.heckel.ntfy.msg.ReplyService
++import io.heckel.ntfy.util.Log
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++
++/**
++ * The dialog behind a "reply" action button.
++ *
++ * An Activity with a dialog theme, not an inline RemoteInput: the system takes the text once an
++ * inline reply is submitted, so a failed POST could not keep the typed text on screen. A dialog
++ * can. The activity is launched directly from PendingIntent.getActivity(), never from a
++ * broadcast, because Android 12+ forbids notification trampolines.
++ */
++class ReplyActivity : AppCompatActivity() {
++    private val repository by lazy { Repository.getInstance(this) }
++    private lateinit var input: TextInputEditText
++    private lateinit var errorView: TextView
++    private lateinit var sendButton: MaterialButton
++    private lateinit var cancelButton: MaterialButton
++    private lateinit var progress: ProgressBar
++    private var notification: Notification? = null
++    private var action: Action? = null
++    private var subscription: Subscription? = null
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        setContentView(R.layout.dialog_reply)
++
++        input = findViewById(R.id.reply_input)
++        errorView = findViewById(R.id.reply_error)
++        sendButton = findViewById(R.id.reply_send)
++        cancelButton = findViewById(R.id.reply_cancel)
++        progress = findViewById(R.id.reply_progress)
++
++        cancelButton.setOnClickListener { finish() }
++        sendButton.setOnClickListener { send() }
++
++        val notificationId = intent.getStringExtra(EXTRA_NOTIFICATION_ID)
++        val actionId = intent.getStringExtra(EXTRA_ACTION_ID)
++        if (notificationId == null || actionId == null) {
++            unavailable()
++            return
++        }
++        lifecycleScope.launch {
++            val loaded = withContext(Dispatchers.IO) {
++                val n = repository.getNotification(notificationId)
++                val a = n?.actions?.firstOrNull { it.id == actionId }
++                val s = n?.let { repository.getSubscription(it.subscriptionId) }
++                LoadedReply(n, a, s)
++            }
++            if (!isValid(loaded.notification, loaded.action, loaded.subscription)) {
++                unavailable()
++                return@launch
++            }
++            notification = loaded.notification
++            action = loaded.action
++            subscription = loaded.subscription
++            val contextText = loaded.notification?.message?.takeIf { it.isNotBlank() }
++                ?: loaded.notification?.title.orEmpty()
++            findViewById<TextView>(R.id.reply_context).apply {
++                text = contextText
++                visibility = if (contextText.isBlank()) View.GONE else View.VISIBLE
++            }
++            input.requestFocus()
++            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
++                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
++        }
++    }
++
++    private fun isValid(n: Notification?, a: Action?, s: Subscription?): Boolean {
++        return n != null && a != null && s != null &&
++                a.action.lowercase() == NotificationService.ACTION_REPLY && !a.url.isNullOrBlank()
++    }
++
++    private fun unavailable() {
++        Toast.makeText(this, R.string.reply_dialog_unavailable, Toast.LENGTH_LONG).show()
++        finish()
++    }
++
++    private fun send() {
++        val n = notification ?: return
++        val a = action ?: return
++        val s = subscription ?: return
++        val message = input.text?.toString() ?: ""
++        if (message.isBlank()) {
++            showError(getString(R.string.reply_dialog_empty))
++            return
++        }
++        setSending(true)
++        val replyTo = n.sequenceId.ifEmpty { n.id }
++        lifecycleScope.launch {
++            val result = ReplyService.send(this@ReplyActivity, s, a, replyTo, message)
++            when (result) {
++                is ReplyService.Result.Success -> {
++                    Log.d(TAG, "Reply to $replyTo sent: HTTP ${result.status}")
++                    Toast.makeText(this@ReplyActivity, R.string.reply_dialog_sent, Toast.LENGTH_SHORT).show()
++                    if (a.clear == true) {
++                        NotificationService(this@ReplyActivity).cancel(n)
++                        repository.markAsReadBySequenceId(s.id, n.sequenceId)
++                    }
++                    finish()
++                }
++                is ReplyService.Result.Failure -> {
++                    // Keep the dialog and the typed text; say what went wrong.
++                    setSending(false)
++                    showError(getString(R.string.reply_dialog_failed, result.reason))
++                }
++            }
++        }
++    }
++
++    private fun setSending(sending: Boolean) {
++        input.isEnabled = !sending
++        sendButton.isEnabled = !sending
++        cancelButton.isEnabled = !sending
++        progress.visibility = if (sending) View.VISIBLE else View.GONE
++        sendButton.setText(if (sending) R.string.reply_dialog_sending else R.string.reply_dialog_send)
++        if (sending) {
++            errorView.visibility = View.GONE
++        }
++    }
++
++    private fun showError(message: String) {
++        errorView.text = message
++        errorView.visibility = View.VISIBLE
++    }
++
++    private data class LoadedReply(
++        val notification: Notification?,
++        val action: Action?,
++        val subscription: Subscription?
++    )
++
++    companion object {
++        const val EXTRA_NOTIFICATION_ID = "notificationId"
++        const val EXTRA_ACTION_ID = "actionId"
++        private const val TAG = "NtfyReplyActivity"
++
++        fun intent(context: Context, notification: Notification, action: Action): Intent {
++            return Intent(context, ReplyActivity::class.java).apply {
++                putExtra(EXTRA_NOTIFICATION_ID, notification.id)
++                putExtra(EXTRA_ACTION_ID, action.id)
++            }
++        }
++    }
++}
+diff --git a/app/src/main/res/layout/dialog_reply.xml b/app/src/main/res/layout/dialog_reply.xml
+new file mode 100644
+index 00000000..06d56bd4
+--- /dev/null
++++ b/app/src/main/res/layout/dialog_reply.xml
+@@ -0,0 +1,83 @@
++<?xml version="1.0" encoding="utf-8"?>
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:orientation="vertical"
++    android:padding="24dp">
++
++    <TextView
++        android:id="@+id/reply_title"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:text="@string/reply_dialog_title"
++        android:textAppearance="?attr/textAppearanceHeadlineSmall" />
++
++    <TextView
++        android:id="@+id/reply_context"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="8dp"
++        android:ellipsize="end"
++        android:maxLines="3"
++        android:textAppearance="?attr/textAppearanceBodyMedium"
++        android:textColor="?attr/colorOnSurfaceVariant"
++        android:visibility="gone" />
++
++    <com.google.android.material.textfield.TextInputLayout
++        android:id="@+id/reply_input_layout"
++        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="16dp"
++        android:hint="@string/reply_dialog_hint">
++
++        <com.google.android.material.textfield.TextInputEditText
++            android:id="@+id/reply_input"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:inputType="textCapSentences|textMultiLine"
++            android:maxLines="5"
++            android:minLines="2" />
++    </com.google.android.material.textfield.TextInputLayout>
++
++    <TextView
++        android:id="@+id/reply_error"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="8dp"
++        android:textAppearance="?attr/textAppearanceBodySmall"
++        android:textColor="?attr/colorError"
++        android:visibility="gone" />
++
++    <ProgressBar
++        android:id="@+id/reply_progress"
++        style="?android:attr/progressBarStyleHorizontal"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="8dp"
++        android:indeterminate="true"
++        android:visibility="gone" />
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="16dp"
++        android:gravity="end"
++        android:orientation="horizontal">
++
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/reply_cancel"
++            style="@style/Widget.Material3.Button.TextButton"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:text="@string/reply_dialog_cancel" />
++
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/reply_send"
++            style="@style/Widget.Material3.Button"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginStart="8dp"
++            android:text="@string/reply_dialog_send" />
++    </LinearLayout>
++</LinearLayout>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index f5269902..88a469e0 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -328,6 +328,17 @@
+     <string name="notification_popup_file_download_failed">%1$s\nFile: %2$s, download failed</string>
+     <string name="notification_popup_user_action_failed">"%1$s" failed: %2$s</string>
+ 
++    <!-- Reply action dialog -->
++    <string name="reply_dialog_title">Reply</string>
++    <string name="reply_dialog_hint">Reply to this message</string>
++    <string name="reply_dialog_send">Send</string>
++    <string name="reply_dialog_cancel">Cancel</string>
++    <string name="reply_dialog_sending">Sending…</string>
++    <string name="reply_dialog_sent">Reply sent</string>
++    <string name="reply_dialog_empty">Type a message first</string>
++    <string name="reply_dialog_failed">Not sent: %1$s</string>
++    <string name="reply_dialog_unavailable">This message cannot be replied to</string>
++
+     <!-- Settings -->
+     <string name="settings_title">Settings</string>
+     <string name="settings_notifications_header">Notifications</string>
+diff --git a/app/src/main/res/values/themes.xml b/app/src/main/res/values/themes.xml
+index 4ff45f5f..ed378aa5 100644
+--- a/app/src/main/res/values/themes.xml
++++ b/app/src/main/res/values/themes.xml
+@@ -126,4 +126,10 @@
+         <item name="android:windowEnterAnimation">@anim/slide_in_bottom</item>
+         <item name="android:windowExitAnimation">@anim/slide_out_bottom</item>
+     </style>
++
++    <!-- Dialog window for the Reply action button; the activity draws its own layout -->
++    <style name="Theme.App.ReplyDialog" parent="Theme.Material3.DayNight.Dialog">
++        <item name="android:windowMinWidthMajor">75%</item>
++        <item name="android:windowMinWidthMinor">90%</item>
++    </style>
+ </resources>
