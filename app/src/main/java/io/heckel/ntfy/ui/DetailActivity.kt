@@ -389,8 +389,8 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
                 val snackbar = Snackbar.make(mainList, R.string.detail_item_snack_deleted, Snackbar.LENGTH_SHORT)
                 snackbar.setAction(R.string.detail_item_snack_undo) {
                     lifecycleScope.launch(Dispatchers.IO) {
-                        // Note: undo only restores the latest notification, not the entire sequence
-                        repository.undeleteNotification(notification.id)
+                        // One alert owns several rows; the clear removed all of them, so undo restores all of them.
+                        AlertSync.restore(this@DetailActivity, notification)
                     }
                 }
                 snackbar.show()
