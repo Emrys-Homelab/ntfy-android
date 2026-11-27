@@ -8,10 +8,10 @@ that a clone reproduces the APK served at `notify.emrys.dev/dl/`.
 | --- | --- |
 | Upstream | [`binwiederhier/ntfy-android`](https://github.com/binwiederhier/ntfy-android) |
 | Base | tag `v1.25.2`, commit `51730a0f06cebfad59f1b7bc0cb6d5c47082b032` |
-| Fork branch | `homelab` — 7 code commits |
+| Fork branch | `homelab` — 8 code commits |
 | Patches | [`patches/`](patches/) — one file per commit |
 | Series of record | [`MyrddinE/homelab`](https://github.com/MyrddinE/homelab), `patches/notify-android/` |
-| Artefact | `ntfy-android-1.25.2-homelab.3.apk`, sha256 `a5d0f1b456623de774bb09e506222be0da8f1b52c21eea188eaef650d19d7511` |
+| Artefact | `ntfy-android-1.25.2-homelab.4.apk`, sha256 `b619e5011bd15b38ccb66eb2e50b62b6a1878f190c425aebf9b8ccc920d11fa1` |
 | Pinned in | `MyrddinE/backup`, `gitops/apps/notify/dl-index.yaml` |
 
 ## Why
@@ -28,10 +28,13 @@ the fork gives the app its own identity so it installs beside the official clien
 | `0005-reply-render-the-button-and-the-dialog.patch` | `ReplyActivity`, the `reply` branch in `NotificationService`, the detail-list branch, `ACTION_REPLY` |
 | `0006-build-versioncode-64-for-the-reply-build.patch` | `versionCode` 63 → 64, so `homelab.2` installs over `homelab.1` |
 | `0007-dismiss-keep-notification-and-list-in-step.patch` | the bridge's `alert-<fingerprint>` tag and `AlertSync`: a dismissed notification clears its list entry, an opened or removed entry cancels its notification. `versionCode` 65 |
+| `0008-dismiss-clearing-a-row-clears-the-whole-alert.patch` | clearing one state of an alert clears every row of that identity, not only the one swiped; the popup id is recomputed instead of read from `notificationId`, which `onPause()` zeroes. `versionCode` 66 |
 
-Both calls are proven server-side; no on-device run of the reply path has been recorded yet, and
-the 0007 gestures have not been watched on a screen either (there is no device or emulator here).
-The read report on a dismissal is unchanged: 0007 adds local list state, not a server call.
+Both calls are proven server-side; the reply path still has no on-device run. The 0007/0008
+gestures have been watched on an Android 11 emulator (KVM, headless) against a private ntfy
+instance: clearing a resolved row left its firing row and was fixed in 0008; swiping a resolved
+notification takes the firing popup down too. The read report on a dismissal is unchanged: the
+alert sync adds local list state, not a server call.
 
 ## Branches
 
@@ -60,7 +63,7 @@ keystore is `MyrddinE/backup`, `keys/ntfy-android-signing.sops.yaml`, because An
 update signed by a different key. No keystore or password is in this repository.
 
 Three APKs were built from this series: `homelab.1` after commits 1-3, `homelab.2` after commits
-1-6, `homelab.3` after all seven. The published files and the version they pin are listed in
+1-6, `homelab.3` after seven, `homelab.4` after all eight. The published files and the version they pin are listed in
 `MyrddinE/backup`, `gitops/apps/notify/dl-index.yaml`; the current artefact is served from the
 `notify-dl` volume at <https://notify.emrys.dev/dl/ntfy-android-1.25.2-homelab.3.apk>.
 

@@ -31,13 +31,17 @@ README is preserved at
   notification away marks the matching list entry read and deleted; opening or removing an entry
   cancels its notification. Local only - the read report above is unchanged and no alert is
   silenced. `versionCode` 65, so `homelab.3` installs over `homelab.2`.
+- **0008 — clearing one state clears the alert.** A critical that fired and then resolved is two
+  rows under one `alert-` identity; removing either row now removes both, and the popup id is
+  recomputed rather than read from `notificationId` (which `onPause()` zeroes). `versionCode` 66,
+  so `homelab.4` installs over `homelab.3`.
 
 ## Branches
 
 | Branch | What it is |
 | --- | --- |
 | `main` | upstream tag `v1.25.2` plus one documentation commit: this README, `README.upstream.md`, `FORK.md` and `patches/`. No code changes. |
-| `homelab` | the fork: upstream `v1.25.2` plus the seven patches, and the same README. This is the branch to build. |
+| `homelab` | the fork: upstream `v1.25.2` plus the eight patches, and the same README. This is the branch to build. |
 
 Base: upstream tag `v1.25.2`, commit `51730a0f06cebfad59f1b7bc0cb6d5c47082b032`.
 
@@ -48,10 +52,10 @@ apply. It is built from `homelab` with Gradle 9.2.1, AGP 9.0.0, Kotlin 2.2 and J
 Android SDK 36, and signed with the homelab release key (kept in
 `~/backup/keys/ntfy-android-signing.sops.yaml`; Android refuses an update signed by another key).
 
-The published build is `ntfy-android-1.25.2-homelab.3.apk`, versionCode 65:
+The published build is `ntfy-android-1.25.2-homelab.4.apk`, versionCode 66:
 
-- download: <https://notify.emrys.dev/dl/ntfy-android-1.25.2-homelab.3.apk>
-- sha256: `a5d0f1b456623de774bb09e506222be0da8f1b52c21eea188eaef650d19d7511`
+- download: <https://notify.emrys.dev/dl/ntfy-android-1.25.2-homelab.4.apk>
+- sha256: `b619e5011bd15b38ccb66eb2e50b62b6a1878f190c425aebf9b8ccc920d11fa1`
 
 `~/backup/gitops/apps/notify/dl-index.yaml` pins that file and its hash, and the APK is served
 from the `notify-dl` volume. A new build means a new APK, a new hash, and a commit there.
